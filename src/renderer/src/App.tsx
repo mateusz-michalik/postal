@@ -1,0 +1,694 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CheckCircle2, Mail, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
+import {
+  buildEmailStacks,
+  countEmailsFromSender,
+  normalizeSenderKey
+} from '@shared/clustering'
+import type {
+  AppMode,
+  AppSnapshot,
+  FolderLabel,
+  SortOrder,
+  VoiceMatchResult
+} from '@shared/types'
+import { ActionBar, ARCHIVE_TARGET_ID, TRASH_TARGET_ID } from './components/ActionBar'
+import { CardStack, type FlyOutTarget } from './components/CardStack'
+import { FolderRail } from './components/FolderRail'
+import { GmailConnectModal } from './components/GmailConnectModal'
+import { NewFolderModal } from './components/NewFolderModal'
+import { QuickCommandPalette } from './components/QuickCommandPalette'
+import { ShortcutsModal } from './components/ShortcutsModal'
+import { ToastOverlay, type ToastItem } from './components/ToastOverlay'
+import { TopBar } from './components/TopBar'
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
+import { useVoiceListener } from './hooks/useVoiceListener'
+
+const MAGNETIC_PADDING_PX = 18
+
+export function App() {
+  const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null)
+  const [sortOrder, setSortOrder] = useState<SortOrder>('largest')
+  const [darkMode, setDarkMode] = useState(false)
+  const [voiceEnabled, setVoiceEnabled] = useState(false)
+
+  // Per-session stack refinement state
+  const [standaloneIds, setStandaloneIds] = useState<Set<string>>(() => new Set())
+  const [expandedSenders, setExpandedSenders] = useState<Set<string>>(() => new Set())
+  const [skippedStackIds, setSkippedStackIds] = useState<Set<string>>(() => new Set())
+  const [activeCardIndex, setActiveCardIndex] = useState(0)
+
+  // Drag & fly animation state
+  const [hoveredTargetId, setHoveredTargetId] = useState<string | null>(null)
+  const [pulsedTargetId, setPulsedTargetId] = useState<string | null>(null)
+  const [flyingOut, setFlyingOut] = useState<FlyOutTarget | null>(null)
+  const [isDraggingCard, setIsDraggingCard] = useState(false)
+
+  // Modals & toasts
+  const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const [gmailModalOpen, setGmailModalOpen] = useState(false)
+  const [quickMoveOpen, setQuickMoveOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [toast, setToast] = useState<ToastItem | null>(null)
+
+  const dropTargetsRef = useRef<Map<string, HTMLElement>>(new Map())
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+  const pulseTimerRef = useRef<number | null>(null)
+  const actionLockRef = useRef(false)
+
+  const showToast = useCallback((message: string, accentColor?: string, canUndo = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
+    setToast({ id: String(Date.now()), message, accentColor, canUndo })
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null)
+    }, 4200)
+  }, [])
+
+  const pulseTarget = useCallback((targetId: string) => {
+    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current)
+    setPulsedTargetId(targetId)
+    pulseTimerRef.current = window.setTimeout(() => {
+      setPulsedTargetId(null)
+    }, 520)
+  }, [])
+
+  // Theme class toggle on <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode)
+  }, [darkMode])
+
+  // Initial load + live main-process subscriptions
+  useEffect(() => {
+    let mounted = true
+    window.postal.getSnapshot().then((snap) => {
+      if (mounted) setSnapshot(snap)
+    })
+
+    const unsubSnap = window.postal.onSnapshotUpdated((snap) => {
+      if (mounted) setSnapshot(snap)
+    })
+
+    const unsubSync = window.postal.onSyncStatus((status) => {
+      if (!mounted) return
+      setSnapshot((prev) => (prev ? { ...prev, syncStatus: status } : prev))
+    })
+
+    return () => {
+      mounted = false
+      unsubSnap()
+      unsubSync()
+    }
+  }, [])
+
+  const registerDropTarget = useCallback((id: string, el: HTMLElement | null) => {
+    if (el) {
+      dropTargetsRef.current.set(id, el)
+    } else {
+      dropTargetsRef.current.delete(id)
+    }
+  }, [])
+
+  const stacks = useMemo(() => {
+    if (!snapshot) return []
+    return buildEmailStacks(snapshot.emails, {
+      sortOrder,
+      standaloneIds,
+      expandedSenders,
+      skippedStackIds
+    })
+  }, [snapshot, sortOrder, standaloneIds, expandedSenders, skippedStackIds])
+
+  const currentStack = stacks[0] || null
+
+  // Keep activeCardIndex within current stack bounds
+  useEffect(() => {
+    setActiveCardIndex(0)
+  }, [currentStack?.id])
+
+  const senderTotalCount = useMemo(() => {
+    if (!snapshot || !currentStack) return 0
+    return countEmailsFromSender(snapshot.emails, currentStack.fromEmail, standaloneIds)
+  }, [snapshot, currentStack, standaloneIds])
+
+  // Split folders evenly into Left & Right edge rails with hotkeys 1-9
+  const { leftFolders, rightFolders, orderedFolders } = useMemo(() => {
+    const folders = snapshot?.folders || []
+    const left: FolderLabel[] = []
+    const right: FolderLabel[] = []
+
+    folders.forEach((f, idx) => {
+      const side = f.side || (idx % 2 === 0 ? 'left' : 'right')
+      if (side === 'left') left.push(f)
+      else right.push(f)
+    })
+
+    // Rebalance if one side is completely empty while the other has > 2
+    if (left.length === 0 && right.length > 2) {
+      const half = Math.ceil(right.length / 2)
+      left.push(...right.splice(0, half))
+    } else if (right.length === 0 && left.length > 2) {
+      const half = Math.floor(left.length / 2)
+      right.push(...left.splice(half))
+    }
+
+    const ordered = [...left, ...right]
+    const withHotkey = (list: FolderLabel[], offset: number) =>
+      list.map((folder, i) => ({
+        folder,
+        hotkeyNumber: offset + i < 9 ? offset + i + 1 : undefined
+      }))
+
+    return {
+      leftFolders: withHotkey(left, 0),
+      rightFolders: withHotkey(right, left.length),
+      orderedFolders: ordered
+    }
+  }, [snapshot?.folders])
+
+  const computeFlyVector = useCallback((targetId: string): { dx: number; dy: number } => {
+    const stageEl = stageRef.current
+    const targetEl = dropTargetsRef.current.get(targetId)
+    if (!stageEl || !targetEl) {
+      return { dx: 0, dy: -260 }
+    }
+    const sr = stageEl.getBoundingClientRect()
+    const tr = targetEl.getBoundingClientRect()
+    const scx = sr.left + sr.width / 2
+    const scy = sr.top + sr.height / 2
+    const tcx = tr.left + tr.width / 2
+    const tcy = tr.top + tr.height / 2
+    return { dx: tcx - scx, dy: tcy - scy }
+  }, [])
+
+  const executeMoveToFolder = useCallback(
+    async (folder: FolderLabel) => {
+      if (!currentStack || actionLockRef.current) return
+      actionLockRef.current = true
+
+      const emailIds = currentStack.emails.map((e) => e.id)
+      const count = emailIds.length
+      const { dx, dy } = computeFlyVector(folder.id)
+
+      setFlyingOut({
+        stackId: currentStack.id,
+        dx,
+        dy,
+        label: `→ ${folder.name}`,
+        color: folder.color
+      })
+      pulseTarget(folder.id)
+
+      await new Promise((r) => setTimeout(r, 230))
+      try {
+        const nextSnap = await window.postal.applyTriage({
+          emailIds,
+          action: 'move',
+          targetLabelId: folder.id,
+          targetLabelName: folder.name
+        })
+        setSnapshot(nextSnap)
+        showToast(
+          `Moved ${count === 1 ? '1 email' : `${count} emails`} → ${folder.name}`,
+          folder.color,
+          true
+        )
+      } finally {
+        setFlyingOut(null)
+        actionLockRef.current = false
+      }
+    },
+    [currentStack, computeFlyVector, pulseTarget, showToast]
+  )
+
+  const executeTrash = useCallback(async () => {
+    if (!currentStack || actionLockRef.current) return
+    actionLockRef.current = true
+
+    const emailIds = currentStack.emails.map((e) => e.id)
+    const count = emailIds.length
+    const { dx, dy } = computeFlyVector(TRASH_TARGET_ID)
+
+    setFlyingOut({
+      stackId: currentStack.id,
+      dx,
+      dy,
+      label: 'Trash',
+      color: '#E11D48'
+    })
+    pulseTarget(TRASH_TARGET_ID)
+
+    await new Promise((r) => setTimeout(r, 230))
+    try {
+      const nextSnap = await window.postal.applyTriage({
+        emailIds,
+        action: 'trash'
+      })
+      setSnapshot(nextSnap)
+      showToast(
+        `Moved ${count === 1 ? '1 email' : `${count} emails`} to Trash`,
+        '#F43F5E',
+        true
+      )
+    } finally {
+      setFlyingOut(null)
+      actionLockRef.current = false
+    }
+  }, [currentStack, computeFlyVector, pulseTarget, showToast])
+
+  const executeArchive = useCallback(async () => {
+    if (!currentStack || actionLockRef.current) return
+    actionLockRef.current = true
+
+    const emailIds = currentStack.emails.map((e) => e.id)
+    const count = emailIds.length
+    const { dx, dy } = computeFlyVector(ARCHIVE_TARGET_ID)
+
+    setFlyingOut({
+      stackId: currentStack.id,
+      dx,
+      dy,
+      label: 'Archived',
+      color: '#059669'
+    })
+    pulseTarget(ARCHIVE_TARGET_ID)
+
+    await new Promise((r) => setTimeout(r, 230))
+    try {
+      const nextSnap = await window.postal.applyTriage({
+        emailIds,
+        action: 'archive'
+      })
+      setSnapshot(nextSnap)
+      showToast(
+        `Archived ${count === 1 ? '1 email' : `${count} emails`} (kept labels)`,
+        '#10B981',
+        true
+      )
+    } finally {
+      setFlyingOut(null)
+      actionLockRef.current = false
+    }
+  }, [currentStack, computeFlyVector, pulseTarget, showToast])
+
+  const executeSkip = useCallback(() => {
+    if (!currentStack || actionLockRef.current) return
+    setSkippedStackIds((prev) => {
+      const next = new Set(prev)
+      next.add(currentStack.id)
+      return next
+    })
+    showToast('Skipped stack — moved to end of queue', '#A8A29E', false)
+  }, [currentStack, showToast])
+
+  const executeUndo = useCallback(async () => {
+    if (actionLockRef.current) return
+    const res = await window.postal.undoLast()
+    setSnapshot(res.snapshot)
+    if (res.undone) {
+      showToast(`Undid: ${res.undone.summary}`, '#F59E0B', false)
+    }
+  }, [showToast])
+
+  const handleEjectEmail = useCallback(
+    (emailId: string) => {
+      setStandaloneIds((prev) => {
+        const next = new Set(prev)
+        next.add(emailId)
+        return next
+      })
+      showToast('Pulled 1 email out of stack for individual review', '#F59E0B', false)
+    },
+    [showToast]
+  )
+
+  const handleToggleSenderExpand = useCallback(
+    (fromEmail: string) => {
+      const key = normalizeSenderKey(fromEmail)
+      setExpandedSenders((prev) => {
+        const next = new Set(prev)
+        if (next.has(key)) {
+          next.delete(key)
+          showToast('Split back into subject stacks', '#A8A29E', false)
+        } else {
+          next.add(key)
+          showToast(`Combined all inbox emails from ${fromEmail}`, '#D95D39', false)
+        }
+        return next
+      })
+    },
+    [showToast]
+  )
+
+  // Hit-testing for drag-and-drop onto edge folder pockets + Trash + Archive
+  const findDropTargetAtPoint = useCallback((point: { x: number; y: number }): string | null => {
+    for (const [id, el] of dropTargetsRef.current.entries()) {
+      const rect = el.getBoundingClientRect()
+      if (
+        point.x >= rect.left - MAGNETIC_PADDING_PX &&
+        point.x <= rect.right + MAGNETIC_PADDING_PX &&
+        point.y >= rect.top - MAGNETIC_PADDING_PX &&
+        point.y <= rect.bottom + MAGNETIC_PADDING_PX
+      ) {
+        return id
+      }
+    }
+    return null
+  }, [])
+
+  const handleDragMove = useCallback(
+    (point: { x: number; y: number } | null) => {
+      if (!point) {
+        setIsDraggingCard(false)
+        setHoveredTargetId(null)
+        return
+      }
+      setIsDraggingCard(true)
+      setHoveredTargetId(findDropTargetAtPoint(point))
+    },
+    [findDropTargetAtPoint]
+  )
+
+  const handleDragDrop = useCallback(
+    (point: { x: number; y: number }): boolean => {
+      const hitId = findDropTargetAtPoint(point)
+      setHoveredTargetId(null)
+      setIsDraggingCard(false)
+      if (!hitId) return false
+
+      if (hitId === TRASH_TARGET_ID) {
+        void executeTrash()
+        return true
+      }
+      if (hitId === ARCHIVE_TARGET_ID) {
+        void executeArchive()
+        return true
+      }
+      const folder = orderedFolders.find((f) => f.id === hitId)
+      if (folder) {
+        void executeMoveToFolder(folder)
+        return true
+      }
+      return false
+    },
+    [findDropTargetAtPoint, executeTrash, executeArchive, orderedFolders, executeMoveToFolder]
+  )
+
+  // Handle offline Whisper voice commands
+  const handleVoiceCommand = useCallback(
+    (match: VoiceMatchResult) => {
+      if (match.kind === 'folder' && match.folderId) {
+        const folder = orderedFolders.find((f) => f.id === match.folderId)
+        if (folder) void executeMoveToFolder(folder)
+      } else if (match.kind === 'trash') {
+        void executeTrash()
+      } else if (match.kind === 'archive') {
+        void executeArchive()
+      } else if (match.kind === 'skip') {
+        executeSkip()
+      } else if (match.kind === 'undo') {
+        void executeUndo()
+      } else if (match.kind === 'next' && currentStack && currentStack.emails.length > 1) {
+        setActiveCardIndex((i) => (i + 1) % currentStack.emails.length)
+      } else if (match.kind === 'previous' && currentStack && currentStack.emails.length > 1) {
+        setActiveCardIndex((i) => (i - 1 + currentStack.emails.length) % currentStack.emails.length)
+      } else if (match.kind === 'eject' && currentStack && currentStack.emails.length > 1) {
+        const email = currentStack.emails[Math.min(activeCardIndex, currentStack.emails.length - 1)]
+        if (email) handleEjectEmail(email.id)
+      }
+    },
+    [
+      orderedFolders,
+      executeMoveToFolder,
+      executeTrash,
+      executeArchive,
+      executeSkip,
+      executeUndo,
+      currentStack,
+      activeCardIndex,
+      handleEjectEmail
+    ]
+  )
+
+  const voice = useVoiceListener({
+    folders: orderedFolders,
+    enabled: voiceEnabled,
+    onCommand: handleVoiceCommand
+  })
+
+  const anyModalOpen = newFolderOpen || gmailModalOpen || quickMoveOpen || shortcutsOpen
+
+  useKeyboardShortcuts({
+    disabled: anyModalOpen,
+    onPrevInStack: () => {
+      if (!currentStack || currentStack.emails.length <= 1) return
+      setActiveCardIndex((i) => (i - 1 + currentStack.emails.length) % currentStack.emails.length)
+    },
+    onNextInStack: () => {
+      if (!currentStack || currentStack.emails.length <= 1) return
+      setActiveCardIndex((i) => (i + 1) % currentStack.emails.length)
+    },
+    onEjectOutlier: () => {
+      if (!currentStack || currentStack.emails.length <= 1) return
+      const email = currentStack.emails[Math.min(activeCardIndex, currentStack.emails.length - 1)]
+      if (email) handleEjectEmail(email.id)
+    },
+    onToggleSenderExpand: () => {
+      if (!currentStack) return
+      if (currentStack.isSenderExpanded || senderTotalCount > currentStack.emails.length) {
+        handleToggleSenderExpand(currentStack.fromEmail)
+      }
+    },
+    onTrash: () => void executeTrash(),
+    onArchive: () => void executeArchive(),
+    onSkip: executeSkip,
+    onUndo: () => void executeUndo(),
+    onToggleVoice: () => setVoiceEnabled((v) => !v),
+    onOpenQuickMove: () => {
+      if (currentStack) setQuickMoveOpen(true)
+    },
+    onOpenNewFolder: () => setNewFolderOpen(true),
+    onMoveToFolderIndex: (index) => {
+      const folder = orderedFolders[index]
+      if (folder) void executeMoveToFolder(folder)
+    }
+  })
+
+  const handleCreateFolder = async (name: string, color: string) => {
+    const res = await window.postal.createFolder(name, color)
+    setSnapshot(res.snapshot)
+    showToast(`Created folder "${res.folder.name}"`, res.folder.color, false)
+  }
+
+  const handleSwitchMode = async (mode: AppMode) => {
+    const nextSnap = await window.postal.setMode(mode)
+    setStandaloneIds(new Set())
+    setExpandedSenders(new Set())
+    setSkippedStackIds(new Set())
+    setSnapshot(nextSnap)
+  }
+
+  const handleResetDemo = async () => {
+    const nextSnap = await window.postal.resetDemo()
+    setStandaloneIds(new Set())
+    setExpandedSenders(new Set())
+    setSkippedStackIds(new Set())
+    setSnapshot(nextSnap)
+    showToast('Reset Demo Inbox (141 emails)', '#D95D39', false)
+  }
+
+  if (!snapshot) {
+    return (
+      <div className="desk-canvas flex h-screen w-screen items-center justify-center">
+        <div className="flex items-center gap-3 text-sm font-medium text-stone-500">
+          <Mail className="h-5 w-5 animate-pulse text-[#D95D39]" />
+          Loading Postal...
+        </div>
+      </div>
+    )
+  }
+
+  const draggingCount = isDraggingCard && currentStack ? currentStack.emails.length : 0
+
+  return (
+    <div className="desk-canvas flex h-screen w-screen flex-col overflow-hidden">
+      <TopBar
+        mode={snapshot.mode}
+        remainingCount={snapshot.emails.length}
+        stackCount={stacks.length}
+        processedCount={snapshot.processedCount}
+        initialTotal={snapshot.totalInitialInboxCount}
+        sortOrder={sortOrder}
+        syncStatus={snapshot.syncStatus}
+        darkMode={darkMode}
+        onChangeSort={setSortOrder}
+        onOpenGmailModal={() => setGmailModalOpen(true)}
+        onSwitchMode={(m) => void handleSwitchMode(m)}
+        onResetDemo={() => void handleResetDemo()}
+        onTriggerSync={() => void window.postal.triggerSync()}
+        onToggleTheme={() => setDarkMode((d) => !d)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+
+      {/* Main Three-Column Spatial Sorting Desk */}
+      <main className="relative flex min-h-0 flex-1 items-stretch justify-between overflow-hidden">
+        <FolderRail
+          side="left"
+          folders={leftFolders}
+          hoveredTargetId={hoveredTargetId}
+          pulsedTargetId={pulsedTargetId}
+          draggingCount={draggingCount}
+          onSelectFolder={(f) => void executeMoveToFolder(f)}
+          registerDropTarget={registerDropTarget}
+        />
+
+        {/* Center Stage */}
+        <section
+          ref={stageRef}
+          className="relative flex min-w-0 flex-1 flex-col items-center justify-center px-6 py-4"
+        >
+          {currentStack ? (
+            <CardStack
+              stack={currentStack}
+              activeIndex={activeCardIndex}
+              allLabels={snapshot.allLabels}
+              senderTotalCount={senderTotalCount}
+              flyingOut={flyingOut}
+              onChangeIndex={setActiveCardIndex}
+              onEjectEmail={handleEjectEmail}
+              onToggleSenderExpand={handleToggleSenderExpand}
+              onDragMove={handleDragMove}
+              onDragDrop={handleDragDrop}
+            />
+          ) : (
+            <div className="flex max-w-md flex-col items-center rounded-3xl border border-stone-900/10 bg-white/90 p-10 text-center shadow-lg dark:border-white/10 dark:bg-zinc-900/90">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
+                <CheckCircle2 className="h-7 w-7" />
+              </div>
+              <h2 className="mt-4 text-xl font-semibold text-stone-900 dark:text-stone-100">
+                Inbox Zero!
+              </h2>
+              <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">
+                {snapshot.mode === 'demo'
+                  ? 'You cleared the entire Demo Inbox. Connect your Gmail whenever you are ready to tackle the real thing.'
+                  : 'Every inbox email has been triaged. New mail will show up here on your next sync.'}
+              </p>
+              <div className="mt-6 flex items-center gap-2.5">
+                {snapshot.mode === 'demo' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleResetDemo()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-stone-900/12 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100 dark:border-white/12 dark:bg-zinc-800 dark:text-stone-200"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset Demo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGmailModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#D95D39] px-4 py-2 text-xs font-semibold text-white hover:bg-[#C24A27]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Connect Gmail
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void window.postal.triggerSync()}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-700 dark:bg-stone-100 dark:text-stone-900"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Check for new mail
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Subtle up-next preview pill */}
+          {stacks.length > 1 && (
+            <div className="mt-4 text-[11px] text-stone-400 dark:text-stone-500">
+              Up next:{' '}
+              <span className="font-medium text-stone-600 dark:text-stone-300">
+                {stacks[1].fromName}
+              </span>{' '}
+              ({stacks[1].emails.length === 1 ? '1 email' : `${stacks[1].emails.length} similar`})
+            </div>
+          )}
+        </section>
+
+        <FolderRail
+          side="right"
+          folders={rightFolders}
+          hoveredTargetId={hoveredTargetId}
+          pulsedTargetId={pulsedTargetId}
+          draggingCount={draggingCount}
+          onSelectFolder={(f) => void executeMoveToFolder(f)}
+          onOpenNewFolder={() => setNewFolderOpen(true)}
+          registerDropTarget={registerDropTarget}
+        />
+      </main>
+
+      <ActionBar
+        voiceEnabled={voiceEnabled}
+        whisperState={voice.whisperState}
+        micActive={voice.micActive}
+        isSpeaking={voice.isSpeaking}
+        isTranscribing={voice.isTranscribing}
+        audioLevel={voice.audioLevel}
+        lastVoiceResult={voice.lastResult}
+        micError={voice.micError}
+        undoCount={snapshot.undoStack.length}
+        hoveredTargetId={hoveredTargetId}
+        pulsedTargetId={pulsedTargetId}
+        draggingCount={draggingCount}
+        disabled={!currentStack}
+        onToggleVoice={() => setVoiceEnabled((v) => !v)}
+        onTrash={() => void executeTrash()}
+        onArchive={() => void executeArchive()}
+        onSkip={executeSkip}
+        onUndo={() => void executeUndo()}
+        registerDropTarget={registerDropTarget}
+      />
+
+      <ToastOverlay toast={toast} onUndo={() => void executeUndo()} />
+
+      <NewFolderModal
+        open={newFolderOpen}
+        onClose={() => setNewFolderOpen(false)}
+        onCreate={handleCreateFolder}
+      />
+
+      <GmailConnectModal
+        open={gmailModalOpen}
+        syncStatus={snapshot.syncStatus}
+        onClose={() => setGmailModalOpen(false)}
+        onConnected={async () => {
+          const fresh = await window.postal.getSnapshot()
+          setStandaloneIds(new Set())
+          setExpandedSenders(new Set())
+          setSkippedStackIds(new Set())
+          setSnapshot(fresh)
+          showToast('Connected to Gmail — syncing your inbox...', '#10B981', false)
+        }}
+        onDisconnect={async () => {
+          const fresh = await window.postal.disconnectGmail()
+          setSnapshot(fresh)
+          showToast('Disconnected from Gmail (switched to Demo Inbox)', '#A8A29E', false)
+        }}
+      />
+
+      <QuickCommandPalette
+        open={quickMoveOpen}
+        folders={orderedFolders}
+        stackSize={currentStack?.emails.length || 0}
+        onClose={() => setQuickMoveOpen(false)}
+        onSelectFolder={(f) => void executeMoveToFolder(f)}
+      />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    </div>
+  )
+}

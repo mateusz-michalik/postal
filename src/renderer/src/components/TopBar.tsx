@@ -1,0 +1,217 @@
+import {
+  ArrowDownWideNarrow,
+  CalendarArrowDown,
+  CalendarArrowUp,
+  HelpCircle,
+  Mail,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  Sun
+} from 'lucide-react'
+import type { AppMode, SortOrder, SyncStatus } from '@shared/types'
+
+interface TopBarProps {
+  mode: AppMode
+  remainingCount: number
+  stackCount: number
+  processedCount: number
+  initialTotal: number
+  sortOrder: SortOrder
+  syncStatus: SyncStatus
+  darkMode: boolean
+  onChangeSort: (sort: SortOrder) => void
+  onOpenGmailModal: () => void
+  onSwitchMode: (mode: AppMode) => void
+  onResetDemo: () => void
+  onTriggerSync: () => void
+  onToggleTheme: () => void
+  onOpenShortcuts: () => void
+}
+
+export function TopBar({
+  mode,
+  remainingCount,
+  stackCount,
+  processedCount,
+  initialTotal,
+  sortOrder,
+  syncStatus,
+  darkMode,
+  onChangeSort,
+  onOpenGmailModal,
+  onSwitchMode,
+  onResetDemo,
+  onTriggerSync,
+  onToggleTheme,
+  onOpenShortcuts
+}: TopBarProps) {
+  const denom = Math.max(1, initialTotal)
+  const pct = Math.min(100, Math.round((processedCount / denom) * 100))
+
+  return (
+    <header className="titlebar-drag relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-stone-900/8 bg-white/75 px-5 backdrop-blur-md dark:border-white/8 dark:bg-zinc-900/75">
+      {/* Left: Brand (with left offset for macOS traffic lights) */}
+      <div className="titlebar-no-drag flex items-center gap-3 pl-16">
+        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D95D39] text-white shadow-xs">
+          <Mail className="h-4 w-4" />
+        </div>
+        <div className="flex items-baseline gap-2">
+          <span className="text-[15px] font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+            Postal
+          </span>
+          <span className="hidden text-xs text-stone-500 sm:inline dark:text-stone-400">
+            {remainingCount.toLocaleString()} left · {stackCount.toLocaleString()}{' '}
+            {stackCount === 1 ? 'stack' : 'stacks'}
+          </span>
+        </div>
+
+        {/* Compact progress bar */}
+        <div className="ml-2 hidden items-center gap-2 md:flex">
+          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-stone-200/80 dark:bg-zinc-800">
+            <div
+              className="h-full rounded-full bg-[#D95D39] transition-all duration-500"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+          {processedCount > 0 && (
+            <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
+              {processedCount.toLocaleString()} sorted
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Center: Sort order pills */}
+      <div className="titlebar-no-drag flex items-center rounded-full border border-stone-900/8 bg-stone-100/90 p-0.5 text-xs dark:border-white/10 dark:bg-zinc-800/80">
+        <button
+          type="button"
+          onClick={() => onChangeSort('largest')}
+          className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition-all ${
+            sortOrder === 'largest'
+              ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+              : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+          }`}
+          title="Biggest stacks first — fastest way to clear thousands of emails"
+        >
+          <ArrowDownWideNarrow className="h-3.5 w-3.5" />
+          Largest
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeSort('newest')}
+          className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition-all ${
+            sortOrder === 'newest'
+              ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+              : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+          }`}
+        >
+          <CalendarArrowDown className="h-3.5 w-3.5" />
+          Newest
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeSort('oldest')}
+          className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition-all ${
+            sortOrder === 'oldest'
+              ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+              : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+          }`}
+        >
+          <CalendarArrowUp className="h-3.5 w-3.5" />
+          Oldest
+        </button>
+      </div>
+
+      {/* Right: Account / Mode + Sync + Theme + Help */}
+      <div className="titlebar-no-drag flex items-center gap-2">
+        {mode === 'demo' ? (
+          <>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100/90 px-2.5 py-1 text-xs font-medium text-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              Demo Inbox
+            </span>
+            <button
+              type="button"
+              onClick={onResetDemo}
+              className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-200/70 hover:text-stone-800 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100"
+              title="Reset demo inbox"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenGmailModal}
+              className="rounded-full bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-300"
+            >
+              Connect Gmail
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={onOpenGmailModal}
+              className="inline-flex items-center gap-1.5 rounded-full border border-stone-900/10 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50 dark:border-white/10 dark:bg-zinc-800 dark:text-stone-200"
+              title={syncStatus.errorMessage || 'Gmail connection settings'}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  syncStatus.state === 'error'
+                    ? 'bg-red-500'
+                    : syncStatus.state === 'syncing' || syncStatus.pendingMutations > 0
+                      ? 'animate-pulse bg-amber-500'
+                      : 'bg-emerald-500'
+                }`}
+              />
+              <span className="max-w-[150px] truncate">
+                {syncStatus.state === 'syncing'
+                  ? `Syncing ${syncStatus.syncedCount.toLocaleString()}/${syncStatus.totalInbox.toLocaleString()}`
+                  : syncStatus.pendingMutations > 0
+                    ? `Updating Gmail (${syncStatus.pendingMutations})...`
+                    : syncStatus.accountEmail || 'Gmail'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onTriggerSync}
+              className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-200/70 hover:text-stone-800 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100"
+              title="Sync inbox with Gmail"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncStatus.state === 'syncing' ? 'animate-spin' : ''}`}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSwitchMode('demo')}
+              className="rounded-full px-2.5 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-200/60 hover:text-stone-800 dark:text-stone-400 dark:hover:bg-zinc-800"
+            >
+              Demo
+            </button>
+          </>
+        )}
+
+        <div className="mx-0.5 h-4 w-px bg-stone-300/70 dark:bg-zinc-700" />
+
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-200/70 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100"
+          title={darkMode ? 'Switch to Light Desk' : 'Switch to Night Desk'}
+        >
+          {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-200/70 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100"
+          title="Keyboard shortcuts & voice commands"
+        >
+          <HelpCircle className="h-4 w-4" />
+        </button>
+      </div>
+    </header>
+  )
+}

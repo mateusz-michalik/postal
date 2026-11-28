@@ -1,0 +1,544 @@
+import fs from 'fs'
+import path from 'path'
+import crypto from 'crypto'
+import { app, BrowserWindow, dialog, ipcMain, session, systemPreferences } from 'electron'
+import { createDemoEmails, createDemoFolders, FOLDER_COLOR_PALETTE } from '@shared/demoData'
+import type {
+  AppMode,
+  AppSnapshot,
+  EmailMessage,
+  FolderLabel,
+  OAuthClientConfig,
+  SyncStatus,
+  TriageRequest,
+  UndoEntry,
+  WhisperState
+} from '@shared/types'
+import { LocalStore } from './store'
+import { GmailAuthManager } from './gmail/auth'
+import { GmailSyncEngine } from './gmail/syncEngine'
+import { LocalWhisperTranscriber } from './whisper/transcriber'
+
+let mainWindow: BrowserWindow | null = null
+let store: LocalStore
+let auth: GmailAuthManager
+let syncEngine: GmailSyncEngine
+let whisper: LocalWhisperTranscriber
+
+let currentMode: AppMode = 'demo'
+
+// In-memory demo state
+let demoEmails: EmailMessage[] = []
+let demoFolders: FolderLabel[] = []
+let demoAllLabels: FolderLabel[] = []
+let demoInitialCount = 0
+let demoProcessedCount = 0
+let demoUndoStack: UndoEntry[] = []
+
+// Gmail session undo stack & counters
+let gmailUndoStack: UndoEntry[] = []
+let gmailProcessedCount = 0
+
+function initDemoState(): void {
+  demoEmails = createDemoEmails()
+  const { railFolders, allLabels } = createDemoFolders()
+  demoFolders = railFolders
+  demoAllLabels = allLabels
+  demoInitialCount = demoEmails.length
+  demoProcessedCount = 0
+  demoUndoStack = []
+}
+
+function sendToRenderer(channel: string, payload: unknown): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload)
+  }
+}
+
+function getDemoSyncStatus(): SyncStatus {
+  const remaining = demoEmails.filter((e) => e.labelIds.includes('INBOX')).length
+  return {
+    mode: 'demo',
+    connected: true,
+    accountEmail: 'demo@postal.local',
+    state: 'idle',
+    totalInbox: remaining,
+    syncedCount: remaining,
+    pendingMutations: 0,
+    lastSyncedAt: Date.now()
+  }
+}
+
+function buildSnapshot(): AppSnapshot {
+  if (currentMode === 'demo') {
+    return {
+      mode: 'demo',
+      emails: demoEmails.filter((e) => e.labelIds.includes('INBOX')),
+      folders: demoFolders,
+      allLabels: demoAllLabels,
+      undoStack: demoUndoStack,
+      syncStatus: getDemoSyncStatus(),
+      totalInitialInboxCount: demoInitialCount,
+      processedCount: demoProcessedCount
+    }
+  }
+
+  const inboxEmails = store.getAllInboxEmails()
+  const allLabels = store.getLabels()
+  const folders = allLabels.filter((l) => l.type === 'user')
+  const initialStored = Number(store.getKv('gmail_initial_inbox_count') || 0)
+  const totalInitialInboxCount = Math.max(initialStored, inboxEmails.length + gmailProcessedCount)
+
+  return {
+    mode: 'gmail',
+    emails: inboxEmails,
+    folders,
+    allLabels,
+    undoStack: gmailUndoStack,
+    syncStatus: syncEngine.getStatus(),
+    totalInitialInboxCount,
+    processedCount: gmailProcessedCount
+  }
+}
+
+function applyTriageDemo(req: TriageRequest): AppSnapshot {
+  const targetSet = new Set(req.emailIds)
+  const affected = demoEmails.filter((e) => targetSet.has(e.id) && e.labelIds.includes('INBOX'))
+  if (affected.length === 0) return buildSnapshot()
+
+  const previousLabels: Record<string, string[]> = {}
+  for (const msg of affected) {
+    previousLabels[msg.id] = [...msg.labelIds]
+    const nextLabels = new Set(msg.labelIds)
+    nextLabels.delete('INBOX')
+
+    if (req.action === 'move' && req.targetLabelId) {
+      nextLabels.add(req.targetLabelId)
+    } else if (req.action === 'trash') {
+      nextLabels.add('TRASH')
+    }
+    msg.labelIds = Array.from(nextLabels)
+  }
+
+  if (req.action === 'move' && req.targetLabelId) {
+    const folder = demoFolders.find((f) => f.id === req.targetLabelId)
+    if (folder) folder.messageCount = (folder.messageCount || 0) + affected.length
+  }
+
+  demoProcessedCount += affected.length
+
+  const countLabel = affected.length === 1 ? '1 email' : `${affected.length} emails`
+  const summary =
+    req.action === 'move'
+      ? `Moved ${countLabel} → ${req.targetLabelName || 'Folder'}`
+      : req.action === 'trash'
+        ? `Moved ${countLabel} to Trash`
+        : `Archived ${countLabel}`
+
+  demoUndoStack.unshift({
+    id: crypto.randomUUID(),
+    createdAt: Date.now(),
+    action: req.action,
+    emailIds: affected.map((e) => e.id),
+    previousLabels,
+    targetLabelId: req.targetLabelId,
+    targetLabelName: req.targetLabelName,
+    summary
+  })
+  if (demoUndoStack.length > 50) demoUndoStack.length = 50
+
+  return buildSnapshot()
+}
+
+function undoDemo(): { snapshot: AppSnapshot; undone?: UndoEntry } {
+  const entry = demoUndoStack.shift()
+  if (!entry) return { snapshot: buildSnapshot() }
+
+  for (const id of entry.emailIds) {
+    const msg = demoEmails.find((e) => e.id === id)
+    if (msg && entry.previousLabels[id]) {
+      msg.labelIds = [...entry.previousLabels[id]]
+    }
+  }
+
+  if (entry.action === 'move' && entry.targetLabelId) {
+    const folder = demoFolders.find((f) => f.id === entry.targetLabelId)
+    if (folder) {
+      folder.messageCount = Math.max(0, (folder.messageCount || 0) - entry.emailIds.length)
+    }
+  }
+
+  demoProcessedCount = Math.max(0, demoProcessedCount - entry.emailIds.length)
+  return { snapshot: buildSnapshot(), undone: entry }
+}
+
+function applyTriageGmail(req: TriageRequest): AppSnapshot {
+  const affected = store.getEmailsByIds(req.emailIds).filter((e) => e.labelIds.includes('INBOX'))
+  if (affected.length === 0) return buildSnapshot()
+
+  const previousLabels: Record<string, string[]> = {}
+  const affectedIds: string[] = []
+
+  for (const msg of affected) {
+    previousLabels[msg.id] = [...msg.labelIds]
+    affectedIds.push(msg.id)
+
+    const nextLabels = new Set(msg.labelIds)
+    nextLabels.delete('INBOX')
+    if (req.action === 'move' && req.targetLabelId) {
+      nextLabels.add(req.targetLabelId)
+    } else if (req.action === 'trash') {
+      nextLabels.add('TRASH')
+    }
+    store.updateEmailLabels(msg.id, Array.from(nextLabels))
+  }
+
+  if (req.action === 'move' && req.targetLabelId) {
+    store.incrementLabelCount(req.targetLabelId, affectedIds.length)
+    store.enqueueMutation({
+      action: 'move',
+      emailIds: affectedIds,
+      addLabelIds: [req.targetLabelId],
+      removeLabelIds: ['INBOX']
+    })
+  } else if (req.action === 'trash') {
+    store.enqueueMutation({
+      action: 'trash',
+      emailIds: affectedIds,
+      addLabelIds: [],
+      removeLabelIds: ['INBOX']
+    })
+  } else if (req.action === 'archive') {
+    store.enqueueMutation({
+      action: 'archive',
+      emailIds: affectedIds,
+      addLabelIds: [],
+      removeLabelIds: ['INBOX']
+    })
+  }
+
+  gmailProcessedCount += affectedIds.length
+
+  const countLabel = affectedIds.length === 1 ? '1 email' : `${affectedIds.length} emails`
+  const summary =
+    req.action === 'move'
+      ? `Moved ${countLabel} → ${req.targetLabelName || 'Folder'}`
+      : req.action === 'trash'
+        ? `Moved ${countLabel} to Trash`
+        : `Archived ${countLabel}`
+
+  gmailUndoStack.unshift({
+    id: crypto.randomUUID(),
+    createdAt: Date.now(),
+    action: req.action,
+    emailIds: affectedIds,
+    previousLabels,
+    targetLabelId: req.targetLabelId,
+    targetLabelName: req.targetLabelName,
+    summary
+  })
+  if (gmailUndoStack.length > 50) gmailUndoStack.length = 50
+
+  void syncEngine.flushMutationQueue()
+  return buildSnapshot()
+}
+
+function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
+  const entry = gmailUndoStack.shift()
+  if (!entry) return { snapshot: buildSnapshot() }
+
+  // Restore local cache immediately
+  for (const id of entry.emailIds) {
+    if (entry.previousLabels[id]) {
+      store.updateEmailLabels(id, [...entry.previousLabels[id]])
+    }
+  }
+
+  if (entry.action === 'move' && entry.targetLabelId) {
+    store.incrementLabelCount(entry.targetLabelId, -entry.emailIds.length)
+    // Only remove targetLabelId from messages that did not originally have it
+    const toRemoveTarget = entry.emailIds.filter(
+      (id) => !entry.previousLabels[id]?.includes(entry.targetLabelId!)
+    )
+    const keepTarget = entry.emailIds.filter(
+      (id) => entry.previousLabels[id]?.includes(entry.targetLabelId!)
+    )
+
+    if (toRemoveTarget.length > 0) {
+      store.enqueueMutation({
+        action: 'restore_labels',
+        emailIds: toRemoveTarget,
+        addLabelIds: ['INBOX'],
+        removeLabelIds: [entry.targetLabelId]
+      })
+    }
+    if (keepTarget.length > 0) {
+      store.enqueueMutation({
+        action: 'restore_labels',
+        emailIds: keepTarget,
+        addLabelIds: ['INBOX'],
+        removeLabelIds: []
+      })
+    }
+  } else if (entry.action === 'trash') {
+    store.enqueueMutation({
+      action: 'untrash',
+      emailIds: entry.emailIds,
+      addLabelIds: ['INBOX'],
+      removeLabelIds: []
+    })
+  } else if (entry.action === 'archive') {
+    store.enqueueMutation({
+      action: 'restore_labels',
+      emailIds: entry.emailIds,
+      addLabelIds: ['INBOX'],
+      removeLabelIds: []
+    })
+  }
+
+  gmailProcessedCount = Math.max(0, gmailProcessedCount - entry.emailIds.length)
+  void syncEngine.flushMutationQueue()
+  return { snapshot: buildSnapshot(), undone: entry }
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('postal:getSnapshot', () => buildSnapshot())
+
+  ipcMain.handle('postal:setMode', (_event, mode: AppMode) => {
+    currentMode = mode
+    if (mode === 'gmail' && auth.isSignedIn()) {
+      void syncEngine.syncInbox()
+    }
+    return buildSnapshot()
+  })
+
+  ipcMain.handle('postal:resetDemo', () => {
+    initDemoState()
+    return buildSnapshot()
+  })
+
+  ipcMain.handle('postal:applyTriage', (_event, req: TriageRequest) => {
+    if (req.action === 'skip') return buildSnapshot()
+    return currentMode === 'demo' ? applyTriageDemo(req) : applyTriageGmail(req)
+  })
+
+  ipcMain.handle('postal:undoLast', () => {
+    return currentMode === 'demo' ? undoDemo() : undoGmail()
+  })
+
+  ipcMain.handle('postal:createFolder', async (_event, name: string, color?: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) throw new Error('Folder name cannot be empty')
+
+    if (currentMode === 'demo') {
+      const existing = demoFolders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase())
+      if (existing) return { folder: existing, snapshot: buildSnapshot() }
+
+      const leftCount = demoFolders.filter((f) => f.side === 'left').length
+      const rightCount = demoFolders.filter((f) => f.side === 'right').length
+      const folder: FolderLabel = {
+        id: `lbl_${trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now()}`,
+        name: trimmed,
+        color: color || FOLDER_COLOR_PALETTE[demoFolders.length % FOLDER_COLOR_PALETTE.length],
+        type: 'user',
+        messageCount: 0,
+        side: leftCount <= rightCount ? 'left' : 'right'
+      }
+      demoFolders.push(folder)
+      demoAllLabels.push(folder)
+      return { folder, snapshot: buildSnapshot() }
+    }
+
+    const existingLabels = store.getLabels()
+    const match = existingLabels.find((l) => l.name.toLowerCase() === trimmed.toLowerCase())
+    if (match) return { folder: match, snapshot: buildSnapshot() }
+
+    const created = await syncEngine.getClient().createLabel(trimmed, color)
+    const leftCount = existingLabels.filter((f) => f.side === 'left').length
+    const rightCount = existingLabels.filter((f) => f.side === 'right').length
+    created.side = leftCount <= rightCount ? 'left' : 'right'
+    store.upsertLabels([created])
+    return { folder: created, snapshot: buildSnapshot() }
+  })
+
+  ipcMain.handle('postal:fetchEmailBody', async (_event, emailId: string) => {
+    if (currentMode === 'demo') {
+      const msg = demoEmails.find((e) => e.id === emailId)
+      return msg?.bodyPreview || msg?.snippet || ''
+    }
+
+    const cached = store.getEmailsByIds([emailId])[0]
+    if (cached?.bodyPreview) return cached.bodyPreview
+    const body = await syncEngine.getClient().fetchMessageBody(emailId)
+    store.updateEmailBody(emailId, body)
+    return body
+  })
+
+  // Gmail OAuth & Sync
+  ipcMain.handle('postal:getOAuthConfig', () => {
+    const cfg = auth.getOAuthConfig()
+    return { hasConfig: Boolean(cfg?.clientId && cfg?.clientSecret), clientId: cfg?.clientId }
+  })
+
+  ipcMain.handle('postal:saveOAuthConfig', (_event, config: OAuthClientConfig) => {
+    auth.saveOAuthConfig(config)
+    return { ok: true }
+  })
+
+  ipcMain.handle('postal:importOAuthJson', async () => {
+    const result = await dialog.showOpenDialog({
+      title: 'Select Google OAuth credentials.json',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON Files', extensions: ['json'] }]
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return { ok: false }
+    }
+    try {
+      const raw = fs.readFileSync(result.filePaths[0], 'utf-8')
+      const config = auth.parseCredentialsJson(raw)
+      auth.saveOAuthConfig(config)
+      return { ok: true, clientId: config.clientId }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('postal:connectGmail', async () => {
+    try {
+      const { accountEmail } = await auth.signIn()
+      currentMode = 'gmail'
+      void syncEngine.syncInbox()
+      sendToRenderer('postal:snapshotUpdated', buildSnapshot())
+      return { ok: true, accountEmail }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('postal:disconnectGmail', () => {
+    auth.disconnect()
+    store.clearMailData()
+    gmailUndoStack = []
+    gmailProcessedCount = 0
+    currentMode = 'demo'
+    return buildSnapshot()
+  })
+
+  ipcMain.handle('postal:triggerSync', async () => {
+    if (currentMode === 'gmail' && auth.isSignedIn()) {
+      await syncEngine.syncInbox()
+    }
+  })
+
+  // Local Offline Whisper
+  ipcMain.handle('postal:getWhisperStatus', () => whisper.getState())
+
+  ipcMain.handle('postal:initWhisper', async () => {
+    if (process.platform === 'darwin') {
+      const micStatus = systemPreferences.getMediaAccessStatus('microphone')
+      if (micStatus === 'not-determined') {
+        await systemPreferences.askForMediaAccess('microphone')
+      }
+    }
+    return whisper.init()
+  })
+
+  ipcMain.handle(
+    'postal:transcribeAudio',
+    async (_event, audioData: Float32Array | Uint8Array | number[]) => {
+      let pcm: Float32Array
+      if (audioData instanceof Float32Array) {
+        pcm = audioData
+      } else if (audioData instanceof Uint8Array) {
+        pcm = new Float32Array(
+          audioData.buffer,
+          audioData.byteOffset,
+          Math.floor(audioData.byteLength / 4)
+        )
+      } else {
+        pcm = Float32Array.from(audioData)
+      }
+      return whisper.transcribe(pcm)
+    }
+  )
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 1040,
+    minHeight: 700,
+    backgroundColor: '#F6F4EF',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: { x: 18, y: 18 },
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+}
+
+app.whenReady().then(async () => {
+  // Allow microphone capture inside our local renderer
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    if (permission === 'media') {
+      callback(true)
+      return
+    }
+    callback(false)
+  })
+
+  store = new LocalStore(app.getPath('userData'))
+  await store.init()
+
+  auth = new GmailAuthManager(store)
+  syncEngine = new GmailSyncEngine(store, auth, {
+    onStatusChange: (status: SyncStatus) => sendToRenderer('postal:syncStatus', status),
+    onDataUpdated: () => {
+      if (currentMode === 'gmail') {
+        sendToRenderer('postal:snapshotUpdated', buildSnapshot())
+      }
+    }
+  })
+
+  whisper = new LocalWhisperTranscriber(app.getPath('userData'), (state: WhisperState) => {
+    sendToRenderer('postal:whisperStatus', state)
+  })
+
+  initDemoState()
+
+  // If the user is already signed in to Gmail, default directly to Gmail mode
+  if (auth.isSignedIn()) {
+    currentMode = 'gmail'
+    void syncEngine.syncInbox()
+  }
+
+  registerIpcHandlers()
+  createWindow()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow()
+    }
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})
+
+app.on('before-quit', () => {
+  store?.close()
+})

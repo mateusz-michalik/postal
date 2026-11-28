@@ -1,0 +1,27 @@
+appId: org.postal.triage
+productName: Postal
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - package.json
+  - node_modules/**/*
+asarUnpack:
+  - "**/node_modules/onnxruntime-node/**"
+  - "**/node_modules/sharp/**"
+  - "**/node_modules/sql.js/dist/sql-wasm.wasm"
+mac:
+  category: public.app-category.productivity
+  target:
+    - dmg
+    - zip
+  extendInfo:
+    NSMicrophoneUsageDescription: Postal uses your microphone for 100% offline local Whisper voice commands to sort your inbox.
+win:
+  target:
+    - nsis
+linux:
+  target:
+    - AppImage
+  category: Office

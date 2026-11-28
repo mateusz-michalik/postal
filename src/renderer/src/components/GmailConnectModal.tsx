@@ -1,0 +1,238 @@
+import { useEffect, useState } from 'react'
+import { CheckCircle2, FileJson, LogOut, Mail, ShieldCheck, X } from 'lucide-react'
+import type { SyncStatus } from '@shared/types'
+
+interface GmailConnectModalProps {
+  open: boolean
+  syncStatus: SyncStatus
+  onClose: () => void
+  onConnected: () => Promise<void>
+  onDisconnect: () => Promise<void>
+}
+
+export function GmailConnectModal({
+  open,
+  syncStatus,
+  onClose,
+  onConnected,
+  onDisconnect
+}: GmailConnectModalProps) {
+  const [hasConfig, setHasConfig] = useState(false)
+  const [clientId, setClientId] = useState('')
+  const [clientSecret, setClientSecret] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [info, setInfo] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    setError(null)
+    setInfo(null)
+    window.postal.getOAuthConfig().then((cfg) => {
+      setHasConfig(cfg.hasConfig)
+      if (cfg.clientId) setClientId(cfg.clientId)
+    })
+  }, [open])
+
+  if (!open) return null
+
+  const handleImportJson = async () => {
+    setError(null)
+    setInfo(null)
+    const res = await window.postal.importOAuthJson()
+    if (res.ok && res.clientId) {
+      setClientId(res.clientId)
+      setHasConfig(true)
+      setInfo('Loaded Google OAuth credentials securely into local Keychain.')
+    } else if (res.error) {
+      setError(res.error)
+    }
+  }
+
+  const handleSaveManual = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    setInfo(null)
+    if (!clientId.trim() || !clientSecret.trim()) {
+      setError('Both Client ID and Client Secret are required.')
+      return
+    }
+    await window.postal.saveOAuthConfig({ clientId, clientSecret })
+    setHasConfig(true)
+    setClientSecret('')
+    setInfo('Saved credentials securely. You can now sign in with Google.')
+  }
+
+  const handleSignIn = async () => {
+    setBusy(true)
+    setError(null)
+    setInfo('Opening Google sign-in in your browser...')
+    try {
+      const res = await window.postal.connectGmail()
+      if (res.ok) {
+        await onConnected()
+        onClose()
+      } else {
+        setError(res.error || 'Could not complete Google sign-in.')
+        setInfo(null)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      setInfo(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const isGmailConnected = syncStatus.mode === 'gmail' && syncStatus.connected
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-3xl border border-stone-900/10 bg-white p-6 shadow-2xl dark:border-white/10 dark:bg-zinc-900"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#D95D39] text-white">
+              <Mail className="h-5 w-5" />
+            </span>
+            <div>
+              <h3 className="text-base font-semibold text-stone-900 dark:text-stone-100">
+                Connect your Gmail
+              </h3>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Direct local OAuth — your emails &amp; tokens stay strictly on your computer.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700 dark:hover:bg-zinc-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {isGmailConnected ? (
+          <div className="mt-5 space-y-4">
+            <div className="flex items-center justify-between rounded-2xl border border-emerald-500/25 bg-emerald-50/70 p-4 dark:bg-emerald-950/30">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                <div>
+                  <div className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                    {syncStatus.accountEmail}
+                  </div>
+                  <div className="text-xs text-stone-500 dark:text-stone-400">
+                    {syncStatus.syncedCount.toLocaleString()} inbox emails cached locally ·{' '}
+                    {syncStatus.pendingMutations} pending Gmail updates
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onDisconnect()
+                  onClose()
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:bg-zinc-900 dark:text-rose-400"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Disconnect
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-5 space-y-5">
+            {/* Step 1: OAuth Desktop Credentials */}
+            <div className="rounded-2xl border border-stone-900/8 bg-stone-50/80 p-4 dark:border-white/8 dark:bg-zinc-800/50">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-stone-800 dark:text-stone-200">
+                  1. Google Cloud Desktop OAuth Credentials
+                </span>
+                {hasConfig && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Configured
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-stone-500 dark:text-stone-400">
+                Because Postal is local &amp; open-source with no central server, bring your own free
+                Google Cloud Desktop OAuth client (takes ~3 mins — see README).
+              </p>
+
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleImportJson}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-stone-900/15 bg-white px-3.5 py-2 text-xs font-semibold text-stone-800 transition hover:bg-stone-100 dark:border-white/15 dark:bg-zinc-900 dark:text-stone-100 dark:hover:bg-zinc-800"
+                >
+                  <FileJson className="h-3.5 w-3.5 text-[#D95D39]" />
+                  Import credentials.json
+                </button>
+                <span className="text-[11px] text-stone-400">or paste below</span>
+              </div>
+
+              <form onSubmit={handleSaveManual} className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={clientId}
+                  onChange={(e) => setClientId(e.target.value)}
+                  placeholder="Client ID (...apps.googleusercontent.com)"
+                  className="rounded-xl border border-stone-900/12 bg-white px-3 py-2 text-xs text-stone-900 outline-none focus:border-[#D95D39] dark:border-white/10 dark:bg-zinc-900 dark:text-stone-100"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="password"
+                    value={clientSecret}
+                    onChange={(e) => setClientSecret(e.target.value)}
+                    placeholder={hasConfig ? 'Saved (paste to update)' : 'Client Secret'}
+                    className="min-w-0 flex-1 rounded-xl border border-stone-900/12 bg-white px-3 py-2 text-xs text-stone-900 outline-none focus:border-[#D95D39] dark:border-white/10 dark:bg-zinc-900 dark:text-stone-100"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-stone-800 px-3 py-2 text-xs font-medium text-white hover:bg-stone-700 dark:bg-stone-200 dark:text-stone-900"
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* Step 2: Sign in */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-xs text-stone-500 dark:text-stone-400">
+                Requests <code className="rounded bg-stone-100 px-1 py-0.5 text-[11px] dark:bg-zinc-800">gmail.modify</code> only
+                (moves &amp; Trash — never permanent delete).
+              </div>
+              <button
+                type="button"
+                disabled={!hasConfig || busy}
+                onClick={handleSignIn}
+                className="shrink-0 rounded-full bg-[#D95D39] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#C24A27] disabled:opacity-40"
+              >
+                {busy ? 'Waiting for Google...' : 'Sign in with Google'}
+              </button>
+            </div>
+
+            {info && (
+              <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                {info}
+              </p>
+            )}
+            {error && (
+              <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+out/
+dist/
+release/
+
+# Local data & credentials (never commit user OAuth tokens or mail cache)
+*.sqlite
+*.sqlite-*
+credentials.json
+client_secret*.json
+.env
+.env.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+npm-debug.log*

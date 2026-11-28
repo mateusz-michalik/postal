@@ -1,0 +1,288 @@
+import crypto from 'crypto'
+import http from 'http'
+import { safeStorage, shell } from 'electron'
+import type { OAuthClientConfig } from '@shared/types'
+import type { LocalStore } from '../store'
+
+const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
+const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
+const GMAIL_SCOPES = [
+  'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/userinfo.email'
+].join(' ')
+
+const KV_OAUTH_CONFIG = 'gmail_oauth_config_enc'
+const KV_TOKENS = 'gmail_tokens_enc'
+const KV_ACCOUNT_EMAIL = 'gmail_account_email'
+
+interface StoredTokens {
+  accessToken: string
+  refreshToken: string
+  expiresAt: number
+}
+
+function encryptJson(obj: unknown): string {
+  const raw = JSON.stringify(obj)
+  if (safeStorage.isEncryptionAvailable()) {
+    return 'enc:' + safeStorage.encryptString(raw).toString('base64')
+  }
+  return 'plain:' + raw
+}
+
+function decryptJson<T>(stored: string | null): T | null {
+  if (!stored) return null
+  try {
+    if (stored.startsWith('enc:')) {
+      if (!safeStorage.isEncryptionAvailable()) return null
+      const buf = Buffer.from(stored.slice(4), 'base64')
+      return JSON.parse(safeStorage.decryptString(buf)) as T
+    }
+    if (stored.startsWith('plain:')) {
+      return JSON.parse(stored.slice(6)) as T
+    }
+    return JSON.parse(stored) as T
+  } catch {
+    return null
+  }
+}
+
+function base64Url(buf: Buffer): string {
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+export class GmailAuthManager {
+  constructor(private store: LocalStore) {}
+
+  getOAuthConfig(): OAuthClientConfig | null {
+    return decryptJson<OAuthClientConfig>(this.store.getKv(KV_OAUTH_CONFIG))
+  }
+
+  saveOAuthConfig(config: OAuthClientConfig): void {
+    const cleaned: OAuthClientConfig = {
+      clientId: config.clientId.trim(),
+      clientSecret: config.clientSecret.trim()
+    }
+    this.store.setKv(KV_OAUTH_CONFIG, encryptJson(cleaned))
+  }
+
+  getAccountEmail(): string | undefined {
+    return this.store.getKv(KV_ACCOUNT_EMAIL) ?? undefined
+  }
+
+  isSignedIn(): boolean {
+    const tokens = decryptJson<StoredTokens>(this.store.getKv(KV_TOKENS))
+    return Boolean(tokens?.refreshToken)
+  }
+
+  disconnect(): void {
+    this.store.deleteKv(KV_TOKENS)
+    this.store.deleteKv(KV_ACCOUNT_EMAIL)
+  }
+
+  /**
+   * Parses a standard Google Cloud Desktop OAuth credentials.json file.
+   */
+  parseCredentialsJson(rawJson: string): OAuthClientConfig {
+    const parsed = JSON.parse(rawJson)
+    const block = parsed.installed || parsed.web || parsed
+    if (!block?.client_id || !block?.client_secret) {
+      throw new Error('Could not find client_id and client_secret in the selected JSON file.')
+    }
+    return {
+      clientId: String(block.client_id),
+      clientSecret: String(block.client_secret)
+    }
+  }
+
+  /**
+   * Launches an interactive OAuth 2.0 PKCE flow using a local loopback callback server.
+   */
+  async signIn(): Promise<{ accountEmail: string }> {
+    const config = this.getOAuthConfig()
+    if (!config?.clientId || !config?.clientSecret) {
+      throw new Error('Please configure your Google OAuth Client ID and Client Secret first.')
+    }
+
+    const codeVerifier = base64Url(crypto.randomBytes(32))
+    const codeChallenge = base64Url(crypto.createHash('sha256').update(codeVerifier).digest())
+    const state = base64Url(crypto.randomBytes(16))
+
+    const { code, redirectUri } = await this.waitForLoopbackAuthCode({
+      clientId: config.clientId,
+      codeChallenge,
+      state
+    })
+
+    const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+        code_verifier: codeVerifier
+      })
+    })
+
+    if (!tokenRes.ok) {
+      const detail = await tokenRes.text()
+      throw new Error(`Token exchange failed (${tokenRes.status}): ${detail}`)
+    }
+
+    const tokenJson = (await tokenRes.json()) as {
+      access_token: string
+      refresh_token?: string
+      expires_in: number
+    }
+
+    if (!tokenJson.refresh_token) {
+      throw new Error('Google did not return a refresh token. Try removing Postal from your Google Account permissions and signing in again.')
+    }
+
+    const stored: StoredTokens = {
+      accessToken: tokenJson.access_token,
+      refreshToken: tokenJson.refresh_token,
+      expiresAt: Date.now() + (tokenJson.expires_in - 60) * 1000
+    }
+    this.store.setKv(KV_TOKENS, encryptJson(stored))
+
+    // Fetch email address from Gmail profile
+    const profileRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+      headers: { Authorization: `Bearer ${stored.accessToken}` }
+    })
+    let accountEmail = 'Connected Gmail'
+    if (profileRes.ok) {
+      const profile = (await profileRes.json()) as { emailAddress?: string }
+      if (profile.emailAddress) accountEmail = profile.emailAddress
+    }
+
+    this.store.setKv(KV_ACCOUNT_EMAIL, accountEmail)
+    return { accountEmail }
+  }
+
+  /**
+   * Returns a valid access token, automatically refreshing via refresh_token when near expiry.
+   */
+  async getValidAccessToken(): Promise<string> {
+    const config = this.getOAuthConfig()
+    const tokens = decryptJson<StoredTokens>(this.store.getKv(KV_TOKENS))
+    if (!config || !tokens?.refreshToken) {
+      throw new Error('Not signed in to Gmail')
+    }
+
+    if (Date.now() < tokens.expiresAt && tokens.accessToken) {
+      return tokens.accessToken
+    }
+
+    const res = await fetch(GOOGLE_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        refresh_token: tokens.refreshToken,
+        grant_type: 'refresh_token'
+      })
+    })
+
+    if (!res.ok) {
+      const detail = await res.text()
+      throw new Error(`Failed to refresh Gmail token (${res.status}): ${detail}`)
+    }
+
+    const refreshed = (await res.json()) as { access_token: string; expires_in: number }
+    const updated: StoredTokens = {
+      accessToken: refreshed.access_token,
+      refreshToken: tokens.refreshToken,
+      expiresAt: Date.now() + (refreshed.expires_in - 60) * 1000
+    }
+    this.store.setKv(KV_TOKENS, encryptJson(updated))
+    return updated.accessToken
+  }
+
+  private waitForLoopbackAuthCode(params: {
+    clientId: string
+    codeChallenge: string
+    state: string
+  }): Promise<{ code: string; redirectUri: string }> {
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const server = http.createServer((req, res) => {
+        if (!req.url) return
+        const url = new URL(req.url, 'http://127.0.0.1')
+        if (url.pathname !== '/oauth2callback') {
+          res.writeHead(404)
+          res.end('Not found')
+          return
+        }
+
+        const error = url.searchParams.get('error')
+        const returnedState = url.searchParams.get('state')
+        const code = url.searchParams.get('code')
+
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        if (error || !code || returnedState !== params.state) {
+          res.end(
+            '<html><body style="font-family:system-ui;padding:40px;text-align:center;"><h2>Sign-in cancelled</h2><p>You can close this tab and return to Postal.</p></body></html>'
+          )
+          if (!settled) {
+            settled = true
+            server.close()
+            reject(new Error(error ? `Google OAuth error: ${error}` : 'Invalid OAuth callback state'))
+          }
+          return
+        }
+
+        res.end(
+          '<html><body style="font-family:system-ui;padding:40px;text-align:center;background:#F6F4EF;color:#18181B;"><h2>Connected to Postal</h2><p>You can close this browser tab and return to Postal.</p></body></html>'
+        )
+        if (!settled) {
+          settled = true
+          const addr = server.address()
+          const port = typeof addr === 'object' && addr ? addr.port : 0
+          server.close()
+          resolve({ code, redirectUri: `http://127.0.0.1:${port}/oauth2callback` })
+        }
+      })
+
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address()
+        if (!addr || typeof addr === 'string') {
+          server.close()
+          reject(new Error('Failed to start local OAuth callback server'))
+          return
+        }
+        const redirectUri = `http://127.0.0.1:${addr.port}/oauth2callback`
+        const authUrl = new URL(GOOGLE_AUTH_URL)
+        authUrl.searchParams.set('client_id', params.clientId)
+        authUrl.searchParams.set('redirect_uri', redirectUri)
+        authUrl.searchParams.set('response_type', 'code')
+        authUrl.searchParams.set('scope', GMAIL_SCOPES)
+        authUrl.searchParams.set('access_type', 'offline')
+        authUrl.searchParams.set('prompt', 'consent')
+        authUrl.searchParams.set('code_challenge', params.codeChallenge)
+        authUrl.searchParams.set('code_challenge_method', 'S256')
+        authUrl.searchParams.set('state', params.state)
+
+        shell.openExternal(authUrl.toString()).catch((err) => {
+          if (!settled) {
+            settled = true
+            server.close()
+            reject(err)
+          }
+        })
+      })
+
+      // Timeout after 3 minutes so we never leak a listening socket
+      setTimeout(() => {
+        if (!settled) {
+          settled = true
+          server.close()
+          reject(new Error('Sign-in timed out after 3 minutes.'))
+        }
+      }, 180_000)
+    })
+  }
+}

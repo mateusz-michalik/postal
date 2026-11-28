@@ -1,0 +1,295 @@
+import { computeClusterKey } from '@shared/clustering'
+import { FOLDER_COLOR_PALETTE } from '@shared/demoData'
+import type { EmailMessage, FolderLabel } from '@shared/types'
+import type { GmailAuthManager } from './auth'
+
+const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me'
+
+function decodeHtmlEntities(input: string): string {
+  return (input || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+}
+
+function parseFromHeader(raw: string): { fromName: string; fromEmail: string } {
+  const cleaned = (raw || '').trim()
+  const match = cleaned.match(/^(.*?)\s*<([^>]+)>$/)
+  if (match) {
+    const name = match[1].replace(/^["']|["']$/g, '').trim()
+    const email = match[2].trim().toLowerCase()
+    return { fromName: name || email, fromEmail: email }
+  }
+  const email = cleaned.replace(/^<|>$/g, '').trim().toLowerCase()
+  return { fromName: email || 'Unknown Sender', fromEmail: email || 'unknown@sender' }
+}
+
+function decodeBase64Url(data: string): string {
+  const normalized = data.replace(/-/g, '+').replace(/_/g, '/')
+  return Buffer.from(normalized, 'base64').toString('utf-8')
+}
+
+interface GmailPayloadPart {
+  mimeType?: string
+  filename?: string
+  body?: { data?: string; size?: number }
+  parts?: GmailPayloadPart[]
+  headers?: Array<{ name: string; value: string }>
+}
+
+function extractReadableBody(payload?: GmailPayloadPart): string {
+  if (!payload) return ''
+
+  const findPart = (part: GmailPayloadPart, mime: string): string | null => {
+    if (part.mimeType === mime && part.body?.data) {
+      return decodeBase64Url(part.body.data)
+    }
+    if (part.parts) {
+      for (const child of part.parts) {
+        const found = findPart(child, mime)
+        if (found) return found
+      }
+    }
+    return null
+  }
+
+  const plain = findPart(payload, 'text/plain')
+  if (plain) return plain.trim()
+
+  const html = findPart(payload, 'text/html')
+  if (html) {
+    return decodeHtmlEntities(
+      html
+        .replace(/<style[\s\S]*?<\/style>/gi, '')
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/p>/gi, '\n\n')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+    )
+  }
+
+  return ''
+}
+
+function payloadHasAttachment(payload?: GmailPayloadPart): boolean {
+  if (!payload) return false
+  if (payload.filename && payload.filename.length > 0) return true
+  if (payload.parts) {
+    return payload.parts.some((p) => payloadHasAttachment(p))
+  }
+  return false
+}
+
+export class GmailClient {
+  constructor(private auth: GmailAuthManager) {}
+
+  private async request<T>(path: string, init?: RequestInit, attempt = 0): Promise<T> {
+    const token = await this.auth.getValidAccessToken()
+    const res = await fetch(`${GMAIL_API_BASE}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers || {})
+      }
+    })
+
+    if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
+      if (attempt < 5) {
+        const backoffMs = Math.min(8000, 400 * Math.pow(2, attempt) + Math.random() * 250)
+        await new Promise((r) => setTimeout(r, backoffMs))
+        return this.request<T>(path, init, attempt + 1)
+      }
+    }
+
+    if (!res.ok) {
+      const body = await res.text()
+      throw new Error(`Gmail API ${res.status}: ${body.slice(0, 240)}`)
+    }
+
+    if (res.status === 204) return undefined as T
+    const text = await res.text()
+    return text ? (JSON.parse(text) as T) : (undefined as T)
+  }
+
+  async getProfile(): Promise<{ emailAddress: string; historyId: string; messagesTotal: number }> {
+    return this.request('/profile')
+  }
+
+  async listLabels(): Promise<FolderLabel[]> {
+    const data = await this.request<{
+      labels?: Array<{
+        id: string
+        name: string
+        type: string
+        color?: { backgroundColor?: string }
+        messagesTotal?: number
+      }>
+    }>('/labels')
+
+    const raw = data.labels || []
+    let colorIdx = 0
+    return raw
+      .filter((l) => l.type === 'user')
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((l) => {
+        const idx = colorIdx++
+        return {
+          id: l.id,
+          name: l.name,
+          color: l.color?.backgroundColor || FOLDER_COLOR_PALETTE[idx % FOLDER_COLOR_PALETTE.length],
+          type: 'user' as const,
+          side: idx % 2 === 0 ? ('left' as const) : ('right' as const),
+          messageCount: l.messagesTotal ?? 0
+        }
+      })
+  }
+
+  async createLabel(name: string, color?: string): Promise<FolderLabel> {
+    const created = await this.request<{ id: string; name: string }>('/labels', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: name.trim(),
+        labelListVisibility: 'labelShow',
+        messageListVisibility: 'show'
+      })
+    })
+    return {
+      id: created.id,
+      name: created.name,
+      color: color || FOLDER_COLOR_PALETTE[Math.floor(Math.random() * FOLDER_COLOR_PALETTE.length)],
+      type: 'user',
+      side: 'right',
+      messageCount: 0
+    }
+  }
+
+  async listAllInboxMessageIds(onProgress?: (found: number) => void): Promise<string[]> {
+    const ids: string[] = []
+    let pageToken: string | undefined
+
+    do {
+      const params = new URLSearchParams({
+        labelIds: 'INBOX',
+        maxResults: '500'
+      })
+      if (pageToken) params.set('pageToken', pageToken)
+
+      const page = await this.request<{
+        messages?: Array<{ id: string }>
+        nextPageToken?: string
+      }>(`/messages?${params.toString()}`)
+
+      if (page.messages) {
+        for (const m of page.messages) ids.push(m.id)
+      }
+      onProgress?.(ids.length)
+      pageToken = page.nextPageToken
+    } while (pageToken)
+
+    return ids
+  }
+
+  async fetchMessageMetadata(id: string): Promise<EmailMessage | null> {
+    try {
+      const params = new URLSearchParams({ format: 'metadata' })
+      params.append('metadataHeaders', 'From')
+      params.append('metadataHeaders', 'Subject')
+      params.append('metadataHeaders', 'Date')
+
+      const msg = await this.request<{
+        id: string
+        threadId: string
+        labelIds?: string[]
+        snippet?: string
+        internalDate?: string
+        payload?: GmailPayloadPart
+      }>(`/messages/${encodeURIComponent(id)}?${params.toString()}`)
+
+      const headers = msg.payload?.headers || []
+      const getHeader = (name: string) =>
+        headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || ''
+
+      const { fromName, fromEmail } = parseFromHeader(getHeader('From'))
+      const subject = getHeader('Subject') || '(no subject)'
+      const timestamp = msg.internalDate ? Number(msg.internalDate) : Date.now()
+      const labelIds = msg.labelIds || ['INBOX']
+
+      const email: EmailMessage = {
+        id: msg.id,
+        threadId: msg.threadId,
+        fromName,
+        fromEmail,
+        subject,
+        snippet: decodeHtmlEntities(msg.snippet || ''),
+        dateIso: new Date(timestamp).toISOString(),
+        timestamp,
+        labelIds,
+        isUnread: labelIds.includes('UNREAD'),
+        hasAttachments: payloadHasAttachment(msg.payload)
+      }
+      email.clusterKey = computeClusterKey(email)
+      return email
+    } catch {
+      return null
+    }
+  }
+
+  async fetchMessageBody(id: string): Promise<string> {
+    const msg = await this.request<{ snippet?: string; payload?: GmailPayloadPart }>(
+      `/messages/${encodeURIComponent(id)}?format=full`
+    )
+    const body = extractReadableBody(msg.payload)
+    return body || decodeHtmlEntities(msg.snippet || '')
+  }
+
+  async batchModify(ids: string[], addLabelIds: string[], removeLabelIds: string[]): Promise<void> {
+    if (ids.length === 0) return
+    // Gmail batchModify supports up to 1000 IDs per request
+    for (let i = 0; i < ids.length; i += 1000) {
+      const chunk = ids.slice(i, i + 1000)
+      await this.request('/messages/batchModify', {
+        method: 'POST',
+        body: JSON.stringify({
+          ids: chunk,
+          addLabelIds,
+          removeLabelIds
+        })
+      })
+    }
+  }
+
+  async trashMessages(ids: string[]): Promise<void> {
+    await this.runWithConcurrency(ids, 12, async (id) => {
+      await this.request(`/messages/${encodeURIComponent(id)}/trash`, { method: 'POST' })
+    })
+  }
+
+  async untrashMessages(ids: string[]): Promise<void> {
+    await this.runWithConcurrency(ids, 12, async (id) => {
+      await this.request(`/messages/${encodeURIComponent(id)}/untrash`, { method: 'POST' })
+    })
+  }
+
+  async runWithConcurrency<T>(
+    items: T[],
+    concurrency: number,
+    worker: (item: T) => Promise<void>
+  ): Promise<void> {
+    let cursor = 0
+    const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++
+        await worker(items[idx])
+      }
+    })
+    await Promise.all(runners)
+  }
+}
