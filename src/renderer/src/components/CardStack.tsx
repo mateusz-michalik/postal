@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion'
+import { animate, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion'
 import {
   ChevronDown,
   ChevronLeft,
@@ -145,8 +145,8 @@ export function CardStack({
     const dropped = onDragDrop(info.point)
     onDragMove(null)
     if (!dropped) {
-      x.set(0)
-      y.set(0)
+      animate(x, 0, { type: 'spring', stiffness: 460, damping: 32 })
+      animate(y, 0, { type: 'spring', stiffness: 460, damping: 32 })
     }
   }
 
@@ -175,16 +175,14 @@ export function CardStack({
         {/* Active draggable & fly-animated email card */}
         <motion.div
           ref={cardRef}
-          key={stack.id}
           drag={!isFlying}
-          dragSnapToOrigin
           dragElastic={0.85}
           dragMomentum={false}
           onDragStart={handleDragStart}
           onDrag={handleDrag}
           onDragEnd={handleDragEnd}
           style={{ x, y, rotate }}
-          initial={{ opacity: 0, scale: 0.94, y: 18 }}
+          initial={{ opacity: 0, scale: 0.94 }}
           animate={
             isFlying && flyingOut
               ? {
@@ -194,7 +192,7 @@ export function CardStack({
                   opacity: 0,
                   rotate: flyingOut.dx >= 0 ? 14 : -14
                 }
-              : { opacity: 1, scale: 1, y: 0 }
+              : { opacity: 1, scale: 1 }
           }
           transition={
             isFlying

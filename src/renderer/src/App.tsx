@@ -29,7 +29,9 @@ const MAGNETIC_PADDING_PX = 18
 export function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null)
   const [sortOrder, setSortOrder] = useState<SortOrder>('largest')
-  const [darkMode, setDarkMode] = useState(false)
+  const [darkMode, setDarkMode] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+  )
   const [voiceEnabled, setVoiceEnabled] = useState(false)
 
   // Per-session stack refinement state
@@ -549,6 +551,7 @@ export function App() {
         >
           {currentStack ? (
             <CardStack
+              key={currentStack.id}
               stack={currentStack}
               activeIndex={activeCardIndex}
               allLabels={snapshot.allLabels}
