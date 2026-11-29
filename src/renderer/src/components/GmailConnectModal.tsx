@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, FileJson, LogOut, Mail, ShieldCheck, X } from 'lucide-react'
+import { CheckCircle2, FileJson, LogOut, ShieldCheck, X } from 'lucide-react'
 import type { SyncStatus } from '@shared/types'
+import postalIcon from '../assets/postal-icon.png'
 
 interface GmailConnectModalProps {
   open: boolean
@@ -97,9 +98,11 @@ export function GmailConnectModal({
       >
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#D95D39] text-white">
-              <Mail className="h-5 w-5" />
-            </span>
+            <img
+              src={postalIcon}
+              alt="Postal"
+              className="h-10 w-10 rounded-xl shadow-xs ring-1 ring-black/10 dark:ring-white/10"
+            />
             <div>
               <h3 className="text-base font-semibold text-stone-900 dark:text-stone-100">
                 Connect your Gmail

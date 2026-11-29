@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { app, BrowserWindow, dialog, ipcMain, session, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, session, systemPreferences } from 'electron'
 import { createDemoEmails, createDemoFolders, FOLDER_COLOR_PALETTE } from '@shared/demoData'
 import type {
   AppMode,
@@ -464,13 +464,25 @@ function registerIpcHandlers(): void {
   )
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '../../build/icon.png'),
+    path.join(process.resourcesPath, 'icon.png'),
+    path.join(app.getAppPath(), 'build/icon.png')
+  ]
+  return candidates.find((p) => fs.existsSync(p))
+}
+
 function createWindow(): void {
+  const iconPath = resolveAppIconPath()
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 1040,
     minHeight: 700,
-    backgroundColor: '#F6F4EF',
+    title: 'Postal',
+    icon: iconPath,
+    backgroundColor: '#141416',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 18, y: 18 },
     webPreferences: {
@@ -488,7 +500,22 @@ function createWindow(): void {
   }
 }
 
+app.setName('Postal')
+
 app.whenReady().then(async () => {
+  const iconPath = resolveAppIconPath()
+  if (process.platform === 'darwin' && iconPath) {
+    const dockIcon = nativeImage.createFromPath(iconPath)
+    if (!dockIcon.isEmpty()) {
+      app.dock?.setIcon(dockIcon)
+    }
+    app.setAboutPanelOptions({
+      applicationName: 'Postal',
+      applicationVersion: app.getVersion(),
+      copyright: 'MIT License — Stop going postal over your inbox.',
+      iconPath
+    })
+  }
   // Allow microphone capture inside our local renderer
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     if (permission === 'media') {

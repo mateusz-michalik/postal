@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, Mail, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
+import { CheckCircle2, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
+import postalIcon from './assets/postal-icon.png'
 import {
   buildEmailStacks,
   countEmailsFromSender,
@@ -503,7 +504,7 @@ export function App() {
     return (
       <div className="desk-canvas flex h-screen w-screen items-center justify-center">
         <div className="flex items-center gap-3 text-sm font-medium text-stone-500">
-          <Mail className="h-5 w-5 animate-pulse text-[#D95D39]" />
+          <img src={postalIcon} alt="Postal" className="h-7 w-7 animate-pulse rounded-lg" />
           Loading Postal...
         </div>
       </div>

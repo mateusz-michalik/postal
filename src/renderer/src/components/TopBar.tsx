@@ -3,13 +3,13 @@ import {
   CalendarArrowDown,
   CalendarArrowUp,
   HelpCircle,
-  Mail,
   Moon,
   RefreshCw,
   RotateCcw,
   Sun
 } from 'lucide-react'
 import type { AppMode, SortOrder, SyncStatus } from '@shared/types'
+import postalIcon from '../assets/postal-icon.png'
 
 interface TopBarProps {
   mode: AppMode
@@ -52,10 +52,15 @@ export function TopBar({
   return (
     <header className="titlebar-drag relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-stone-900/8 bg-white/75 px-5 backdrop-blur-md dark:border-white/8 dark:bg-zinc-900/75">
       {/* Left: Brand (with left offset for macOS traffic lights) */}
-      <div className="titlebar-no-drag flex items-center gap-3 pl-16">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D95D39] text-white shadow-xs">
-          <Mail className="h-4 w-4" />
-        </div>
+      <div
+        className="titlebar-no-drag flex items-center gap-3 pl-16"
+        title="Postal — Stop going postal over your inbox"
+      >
+        <img
+          src={postalIcon}
+          alt="Postal"
+          className="h-8 w-8 rounded-lg shadow-xs ring-1 ring-black/10 dark:ring-white/10"
+        />
         <div className="flex items-baseline gap-2">
           <span className="text-[15px] font-semibold tracking-tight text-stone-900 dark:text-stone-100">
             Postal
