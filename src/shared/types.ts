@@ -45,6 +45,10 @@ export interface EmailMessage {
 export interface EmailStack {
   id: string
   clusterKey: string
+  /** True when all emails in this stack belong to a single Gmail conversation thread */
+  isThread?: boolean
+  /** Distinct participant display names when this stack is a multi-message thread */
+  participants?: string[]
   /** Whether this stack was expanded to all emails from the same sender */
   isSenderExpanded?: boolean
   fromName: string

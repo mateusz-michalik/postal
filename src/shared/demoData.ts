@@ -48,6 +48,7 @@ export function createDemoEmails(): EmailMessage[] {
     snippet: string
     bodyPreview?: string
     daysAgo: number
+    threadId?: string
     extraLabels?: string[]
     isUnread?: boolean
     hasAttachments?: boolean
@@ -58,7 +59,7 @@ export function createDemoEmails(): EmailMessage[] {
     const attachments = params.attachments ?? []
     const email: EmailMessage = {
       id,
-      threadId: `thread_${id}`,
+      threadId: params.threadId || `thread_${id}`,
       fromName: params.fromName,
       fromEmail: params.fromEmail,
       subject: params.subject,
@@ -333,7 +334,31 @@ export function createDemoEmails(): EmailMessage[] {
     daysAgo: 21
   })
 
+  // Multi-participant email thread (stays grouped as one Thread card & moves together)
   add({
+    threadId: 'thread_demo_camping',
+    fromName: 'Alex Rivera',
+    fromEmail: 'alex.rivera@gmail.com',
+    subject: 'Camping trip packing list for Easter long weekend',
+    snippet: 'Hey everyone, kicking off the Easter camping list — I booked two powered sites at Wilsons Prom!',
+    daysAgo: 5
+  })
+
+  add({
+    threadId: 'thread_demo_camping',
+    fromName: 'Samira Chen',
+    fromEmail: 'samira.chen@gmail.com',
+    subject: 'Re: Camping trip packing list for Easter long weekend',
+    snippet: 'Legend! I will grab the esky, firewood, and marshmallows for the kids. Attached the campsite map.',
+    daysAgo: 4,
+    hasAttachments: true,
+    attachments: [
+      { filename: 'Wilsons_Prom_Campsite_Map.pdf', mimeType: 'application/pdf', sizeBytes: 1_840_000 }
+    ]
+  })
+
+  add({
+    threadId: 'thread_demo_camping',
     fromName: 'Alex Rivera',
     fromEmail: 'alex.rivera@gmail.com',
     subject: 'Re: Camping trip packing list for Easter long weekend',

@@ -116,18 +116,60 @@ export interface BuildStacksOptions {
 }
 
 /**
- * Groups inbox emails into actionable card stacks, respecting outlier ejections,
- * sender-wide expansions, sort order, and skipped stacks.
+ * Groups inbox emails into actionable card stacks:
+ * 1. Gmail conversation threads (shared threadId with 2+ inbox messages) are always
+ *    kept together as a single Thread card so replies never split apart and always move together.
+ * 2. Single-message emails are clustered by sender + normalized subject template (or by sender
+ *    when expanded), respecting manual outlier ejections, sort order, and skipped stacks.
  */
 export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOptions): EmailStack[] {
   const { sortOrder, standaloneIds = new Set(), expandedSenders = new Set(), skippedStackIds = new Set() } = options
 
-  const buckets = new Map<string, { emails: EmailMessage[]; isSenderExpanded: boolean }>()
-
+  // Step 1: Partition all INBOX messages by Gmail threadId first so threaded replies stay unified
+  const byThread = new Map<string, EmailMessage[]>()
   for (const email of emails) {
-    // Only cluster messages still in INBOX
     if (!email.labelIds.includes('INBOX')) continue
+    const tid = email.threadId || email.id
+    const group = byThread.get(tid)
+    if (group) {
+      group.push(email)
+    } else {
+      byThread.set(tid, [email])
+    }
+  }
 
+  const buckets = new Map<
+    string,
+    { emails: EmailMessage[]; isSenderExpanded: boolean; isThread: boolean }
+  >()
+
+  for (const [threadId, threadEmails] of byThread.entries()) {
+    if (threadEmails.length > 1) {
+      // Multi-message Gmail thread: keep all messages of the conversation unified
+      const uniqueSenders = new Set(threadEmails.map((m) => normalizeSenderKey(m.fromEmail)))
+      const singleSender = uniqueSenders.size === 1 ? Array.from(uniqueSenders)[0] : null
+
+      if (singleSender && expandedSenders.has(singleSender)) {
+        const key = `sender::${singleSender}`
+        const existing = buckets.get(key)
+        if (existing) {
+          existing.emails.push(...threadEmails)
+          existing.isThread = false
+        } else {
+          buckets.set(key, { emails: [...threadEmails], isSenderExpanded: true, isThread: false })
+        }
+      } else {
+        buckets.set(`thread::${threadId}`, {
+          emails: [...threadEmails],
+          isSenderExpanded: false,
+          isThread: true
+        })
+      }
+      continue
+    }
+
+    // Single-message thread: cluster by sender + normalized subject template
+    const email = threadEmails[0]
     const isStandalone = email.isStandalone || standaloneIds.has(email.id)
     const senderKey = normalizeSenderKey(email.fromEmail)
 
@@ -147,7 +189,7 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
     if (existing) {
       existing.emails.push(email)
     } else {
-      buckets.set(bucketKey, { emails: [email], isSenderExpanded })
+      buckets.set(bucketKey, { emails: [email], isSenderExpanded, isThread: false })
     }
   }
 
@@ -160,7 +202,11 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
     const oldest = sortedEmails[sortedEmails.length - 1]
 
     const labelSet = new Set<string>()
+    const participantSet = new Set<string>()
     for (const msg of sortedEmails) {
+      if (msg.fromName || msg.fromEmail) {
+        participantSet.add(msg.fromName || msg.fromEmail)
+      }
       for (const l of extractUserLabelIds(msg.labelIds)) {
         labelSet.add(l)
       }
@@ -169,6 +215,8 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
     stacks.push({
       id: clusterKey,
       clusterKey,
+      isThread: bucket.isThread,
+      participants: bucket.isThread ? Array.from(participantSet) : undefined,
       isSenderExpanded: bucket.isSenderExpanded,
       fromName: newest.fromName || newest.fromEmail,
       fromEmail: newest.fromEmail,

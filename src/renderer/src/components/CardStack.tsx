@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Layers,
   ListFilter,
+  MessageSquare,
   Paperclip,
   Scissors,
   Sparkles,
@@ -102,6 +103,7 @@ export function CardStack({
   const safeIndex = Math.min(Math.max(0, activeIndex), stack.emails.length - 1)
   const currentEmail = stack.emails[safeIndex]
   const isMulti = stack.emails.length > 1
+  const isThread = Boolean(stack.isThread && isMulti)
   const isFlying = flyingOut?.stackId === stack.id
 
   const [showInspector, setShowInspector] = useState(false)
@@ -298,17 +300,33 @@ export function CardStack({
             </div>
           )}
 
-          {/* Stack Header Ribbon (when stack has 2+ emails) */}
+          {/* Stack / Thread Header Ribbon (when 2+ emails) */}
           {isMulti && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-3xl border-b border-stone-900/7 bg-stone-50/90 px-5 py-2.5 dark:border-white/8 dark:bg-zinc-900/60">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D95D39]/12 px-2.5 py-0.5 text-xs font-semibold text-[#C24A27] dark:bg-[#D95D39]/20 dark:text-[#F28C6E]">
-                  <Layers className="h-3.5 w-3.5" />
-                  {stack.emails.length} similar emails
-                </span>
-                <span className="text-[11px] text-stone-400 dark:text-stone-500">
-                  {formatShortDate(stack.oldestTimestamp)} – {formatShortDate(stack.newestTimestamp)}
-                </span>
+                {isThread ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/12 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    Thread · {stack.emails.length} messages
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D95D39]/12 px-2.5 py-0.5 text-xs font-semibold text-[#C24A27] dark:bg-[#D95D39]/20 dark:text-[#F28C6E]">
+                    <Layers className="h-3.5 w-3.5" />
+                    {stack.emails.length} similar emails
+                  </span>
+                )}
+                {isThread && stack.participants && stack.participants.length > 1 ? (
+                  <span
+                    className="max-w-[180px] truncate text-[11px] text-stone-500 dark:text-stone-400"
+                    title={stack.participants.join(', ')}
+                  >
+                    {stack.participants.join(', ')}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-stone-400 dark:text-stone-500">
+                    {formatShortDate(stack.oldestTimestamp)} – {formatShortDate(stack.newestTimestamp)}
+                  </span>
+                )}
                 {stackAttachmentSummary.emailCount > 0 && (
                   <button
                     type="button"
@@ -320,7 +338,7 @@ export function CardStack({
                       if (nextIdx !== undefined) onChangeIndex(nextIdx)
                     }}
                     className="inline-flex items-center gap-1 rounded-full bg-amber-100/90 px-2 py-0.5 text-[11px] font-medium text-amber-900 transition hover:bg-amber-200/80 dark:bg-amber-950/65 dark:text-amber-300 dark:hover:bg-amber-900/60"
-                    title="Jump to email in this stack with attachments"
+                    title="Jump to message with attachments"
                   >
                     <Paperclip className="h-3 w-3" />
                     {stackAttachmentSummary.emailCount === stack.emails.length
@@ -335,7 +353,7 @@ export function CardStack({
                 )}
               </div>
 
-              {/* Stack thumbing & outlier ejection controls */}
+              {/* Stack/thread thumbing & outlier ejection controls */}
               <div className="flex items-center gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
                 <div className="flex items-center rounded-lg border border-stone-900/10 bg-white dark:border-white/10 dark:bg-zinc-800">
                   <button
@@ -344,7 +362,7 @@ export function CardStack({
                       onChangeIndex((safeIndex - 1 + stack.emails.length) % stack.emails.length)
                     }
                     className="p-1 text-stone-500 transition hover:text-stone-900 dark:text-stone-400 dark:hover:text-white"
-                    title="Previous email in stack (←)"
+                    title={isThread ? 'Newer message in thread (←)' : 'Previous email in stack (←)'}
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
@@ -355,21 +373,23 @@ export function CardStack({
                     type="button"
                     onClick={() => onChangeIndex((safeIndex + 1) % stack.emails.length)}
                     className="p-1 text-stone-500 transition hover:text-stone-900 dark:text-stone-400 dark:hover:text-white"
-                    title="Next email in stack (→)"
+                    title={isThread ? 'Older message in thread (→)' : 'Next email in stack (→)'}
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onEjectEmail(currentEmail.id)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-stone-900/10 bg-white px-2 py-1 text-[11px] font-medium text-stone-700 transition hover:border-amber-500/50 hover:bg-amber-50 hover:text-amber-900 dark:border-white/10 dark:bg-zinc-800 dark:text-stone-200 dark:hover:bg-amber-950/50 dark:hover:text-amber-200"
-                  title="Pull this email out of the stack to review individually later (E)"
-                >
-                  <Scissors className="h-3 w-3" />
-                  Pull out
-                </button>
+                {!isThread && (
+                  <button
+                    type="button"
+                    onClick={() => onEjectEmail(currentEmail.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-stone-900/10 bg-white px-2 py-1 text-[11px] font-medium text-stone-700 transition hover:border-amber-500/50 hover:bg-amber-50 hover:text-amber-900 dark:border-white/10 dark:bg-zinc-800 dark:text-stone-200 dark:hover:bg-amber-950/50 dark:hover:text-amber-200"
+                    title="Pull this email out of the stack to review individually later (E)"
+                  >
+                    <Scissors className="h-3 w-3" />
+                    Pull out
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -379,10 +399,10 @@ export function CardStack({
                       ? 'border-stone-900 bg-stone-900 text-white dark:border-stone-200 dark:bg-stone-100 dark:text-stone-900'
                       : 'border-stone-900/10 bg-white text-stone-600 hover:text-stone-900 dark:border-white/10 dark:bg-zinc-800 dark:text-stone-300'
                   }`}
-                  title="Scan all subjects in this stack"
+                  title={isThread ? 'View all messages in this thread' : 'Scan all subjects in this stack'}
                 >
                   <ListFilter className="h-3 w-3" />
-                  {showInspector ? 'Hide list' : 'Inspect'}
+                  {showInspector ? 'Hide list' : isThread ? 'Messages' : 'Inspect'}
                 </button>
               </div>
             </div>
@@ -570,18 +590,24 @@ export function CardStack({
           {/* Subtle drag affordance footer */}
           <div className="flex items-center justify-between rounded-b-3xl border-t border-stone-900/6 bg-stone-50/60 px-6 py-2.5 text-[11px] text-stone-400 dark:border-white/6 dark:bg-zinc-900/40 dark:text-stone-500">
             <span>
-              {isMulti
-                ? `Say a folder name or drag to move all ${stack.emails.length} emails`
-                : 'Say a folder name, press a number key, or drag to a folder'}
+              {isThread
+                ? `Say a folder name or drag to move this entire ${stack.emails.length}-message thread`
+                : isMulti
+                  ? `Say a folder name or drag to move all ${stack.emails.length} emails`
+                  : 'Say a folder name, press a number key, or drag to a folder'}
             </span>
             <span className="hidden font-mono text-[10px] sm:inline">
-              {isMulti ? '←/→ thumb · E pull out · / pick' : '/ pick · D trash · A archive'}
+              {isThread
+                ? '←/→ messages · / pick · D trash'
+                : isMulti
+                  ? '←/→ thumb · E pull out · / pick'
+                  : '/ pick · D trash · A archive'}
             </span>
           </div>
         </motion.div>
       </div>
 
-      {/* Expandable Stack Inspector Drawer (scan subjects fast & pop out outliers in 1 click) */}
+      {/* Expandable Stack / Thread Inspector Drawer */}
       {isMulti && showInspector && (
         <motion.div
           initial={{ opacity: 0, y: -8 }}
@@ -589,8 +615,12 @@ export function CardStack({
           className="postal-scroll mt-3 max-h-44 w-full overflow-y-auto rounded-2xl border border-stone-900/10 bg-white/95 p-2 shadow-lg backdrop-blur-sm dark:border-white/10 dark:bg-zinc-900/95"
         >
           <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-stone-400">
-            <span>All {stack.emails.length} emails in this stack</span>
-            <span>Click to preview · Scissors to pull out</span>
+            <span>
+              {isThread
+                ? `${stack.emails.length} messages in this thread (moved together)`
+                : `All ${stack.emails.length} emails in this stack`}
+            </span>
+            <span>{isThread ? 'Click to preview message' : 'Click to preview · Scissors to pull out'}</span>
           </div>
           <div className="mt-1 space-y-0.5">
             {stack.emails.map((item, idx) => {
@@ -611,7 +641,15 @@ export function CardStack({
                     <span className="w-5 shrink-0 font-mono text-[10px] text-stone-400">
                       {idx + 1}
                     </span>
-                    <span className="truncate font-medium">{item.subject}</span>
+                    {isThread ? (
+                      <span className="truncate">
+                        <span className="font-semibold">{item.fromName}</span>
+                        <span className="mx-1.5 opacity-40">·</span>
+                        <span className="opacity-75">{item.snippet}</span>
+                      </span>
+                    ) : (
+                      <span className="truncate font-medium">{item.subject}</span>
+                    )}
                     {(itemAttachments.length > 0 || item.hasAttachments) && (
                       <span
                         className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/65 dark:text-amber-300"
@@ -633,17 +671,19 @@ export function CardStack({
                     <span className="text-[10px] text-stone-400">
                       {formatShortDate(item.timestamp)}
                     </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onEjectEmail(item.id)
-                      }}
-                      className="rounded-md p-1 text-stone-400 opacity-60 transition hover:bg-amber-100 hover:text-amber-800 hover:opacity-100 dark:hover:bg-amber-950 dark:hover:text-amber-300"
-                      title="Pull this outlier out of the stack"
-                    >
-                      <Scissors className="h-3 w-3" />
-                    </button>
+                    {!isThread && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onEjectEmail(item.id)
+                        }}
+                        className="rounded-md p-1 text-stone-400 opacity-60 transition hover:bg-amber-100 hover:text-amber-800 hover:opacity-100 dark:hover:bg-amber-950 dark:hover:text-amber-300"
+                        title="Pull this outlier out of the stack"
+                      >
+                        <Scissors className="h-3 w-3" />
+                      </button>
+                    )}
                   </div>
                 </div>
               )

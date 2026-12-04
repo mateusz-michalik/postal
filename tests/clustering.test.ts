@@ -97,4 +97,22 @@ describe('buildEmailStacks', () => {
     expect(afterSkip[0].id).not.toBe(firstId)
     expect(afterSkip[afterSkip.length - 1].id).toBe(firstId)
   })
+
+  it('keeps all replies of a multi-participant Gmail thread unified in a single thread card', () => {
+    const emails = createDemoEmails()
+    const stacks = buildEmailStacks(emails, { sortOrder: 'largest' })
+
+    const campingStacks = stacks.filter((s) =>
+      s.emails.some((e) => e.threadId === 'thread_demo_camping')
+    )
+    expect(campingStacks.length).toBe(1)
+
+    const threadCard = campingStacks[0]
+    expect(threadCard.isThread).toBe(true)
+    expect(threadCard.emails.length).toBe(3)
+    expect(threadCard.participants).toContain('Alex Rivera')
+    expect(threadCard.participants).toContain('Samira Chen')
+    // Top message is newest reply
+    expect(threadCard.emails[0].snippet).toContain('2-burner stove')
+  })
 })

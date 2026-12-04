@@ -473,7 +473,12 @@ export function App() {
         setActiveCardIndex((i) => (i + 1) % currentStack.emails.length)
       } else if (match.kind === 'previous' && currentStack && currentStack.emails.length > 1) {
         setActiveCardIndex((i) => (i - 1 + currentStack.emails.length) % currentStack.emails.length)
-      } else if (match.kind === 'eject' && currentStack && currentStack.emails.length > 1) {
+      } else if (
+        match.kind === 'eject' &&
+        currentStack &&
+        !currentStack.isThread &&
+        currentStack.emails.length > 1
+      ) {
         const email = currentStack.emails[Math.min(activeCardIndex, currentStack.emails.length - 1)]
         if (email) handleEjectEmail(email.id)
       }
@@ -511,7 +516,7 @@ export function App() {
       setActiveCardIndex((i) => (i + 1) % currentStack.emails.length)
     },
     onEjectOutlier: () => {
-      if (!currentStack || currentStack.emails.length <= 1) return
+      if (!currentStack || currentStack.isThread || currentStack.emails.length <= 1) return
       const email = currentStack.emails[Math.min(activeCardIndex, currentStack.emails.length - 1)]
       if (email) handleEjectEmail(email.id)
     },
@@ -677,7 +682,13 @@ export function App() {
               <span className="font-medium text-stone-600 dark:text-stone-300">
                 {stacks[1].fromName}
               </span>{' '}
-              ({stacks[1].emails.length === 1 ? '1 email' : `${stacks[1].emails.length} similar`})
+              (
+              {stacks[1].emails.length === 1
+                ? '1 email'
+                : stacks[1].isThread
+                  ? `${stacks[1].emails.length}-msg thread`
+                  : `${stacks[1].emails.length} similar`}
+              )
             </div>
           )}
         </section>
