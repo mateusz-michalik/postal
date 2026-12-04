@@ -99,9 +99,20 @@ export interface VoiceMatchResult {
   normalizedTranscript: string
   matched: boolean
   confidence: number
-  kind: 'folder' | 'trash' | 'archive' | 'skip' | 'undo' | 'next' | 'previous' | 'eject' | 'none'
+  kind:
+    | 'folder'
+    | 'create_folder'
+    | 'trash'
+    | 'archive'
+    | 'skip'
+    | 'undo'
+    | 'next'
+    | 'previous'
+    | 'eject'
+    | 'none'
   folderId?: string
   folderName?: string
+  newFolderName?: string
 }
 
 export interface OAuthClientConfig {

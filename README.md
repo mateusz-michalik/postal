@@ -106,7 +106,7 @@ Postal encrypts your credentials and refresh token using your OS Keychain (`Elec
 | Pull outlier out of stack | `"pull out"`, `"eject"` | `E` |
 | Group/split all from sender | — | `G` |
 | Toggle offline Whisper mic | — | `Space` or `M` |
-| Create new folder | *(manual only)* | `N` |
+| Create new folder (& move stack) | `"new folder <name>"`, `"create folder <name>"` | `N` |
 
 ---
 

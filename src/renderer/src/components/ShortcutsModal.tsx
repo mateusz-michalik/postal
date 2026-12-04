@@ -21,6 +21,7 @@ const KEY_ROWS: Array<[string, string]> = [
 
 const VOICE_ROWS: Array<[string, string]> = [
   ['"<Folder name>"', 'Move entire stack to that folder (e.g. "shopping", "kids")'],
+  ['"new folder <name>"', 'Create a new folder and immediately move this stack into it'],
   ['"delete" / "trash"', 'Move stack safely to Gmail Trash'],
   ['"archive" / "keep"', 'Remove from Inbox while keeping existing labels'],
   ['"skip" / "later"', 'Defer stack to the back of the queue'],

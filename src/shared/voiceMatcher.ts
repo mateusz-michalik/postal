@@ -47,9 +47,11 @@ const BUILTIN_COMMANDS: Array<{ kind: VoiceMatchResult['kind']; phrases: string[
 
 const LEADING_FILLERS = /^(?:please\s+)?(?:move\s+to|move\s+into|put\s+in|put\s+into|send\s+to|file\s+(?:in|under|to)|go\s+to|folder|label|to)\s+/i
 
-export function normalizeSpokenText(raw: string): string {
-  // Strip bracketed/parenthesized Whisper annotations like [BLANK_AUDIO], (coughing), *sigh*
-  let s = (raw || '')
+const CREATE_FOLDER_PREFIX =
+  /^(?:please\s+)?(?:(?:create|add|make)\s+(?:a\s+)?(?:new\s+)?folder|new\s+folder)(?:\s+(?:called|named))?\s+(.+)$/i
+
+function cleanBaseTranscript(raw: string): string {
+  return (raw || '')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\([^)]*\)/g, ' ')
     .replace(/\*[^*]*\*/g, ' ')
@@ -57,9 +59,19 @@ export function normalizeSpokenText(raw: string): string {
     .replace(/[^a-z0-9\s'-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+}
 
-  s = s.replace(LEADING_FILLERS, '').trim()
-  return s
+function toTitleCase(input: string): string {
+  return input
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ')
+}
+
+export function normalizeSpokenText(raw: string): string {
+  const base = cleanBaseTranscript(raw)
+  return base.replace(LEADING_FILLERS, '').trim()
 }
 
 function levenshtein(a: string, b: string): number {
@@ -158,6 +170,7 @@ function scoreCandidate(spoken: string, target: string): number {
  * Conservative threshold ensures random ambient speech is safely ignored.
  */
 export function matchVoiceCommand(rawTranscript: string, folders: FolderLabel[]): VoiceMatchResult {
+  const baseCleaned = cleanBaseTranscript(rawTranscript)
   const normalized = normalizeSpokenText(rawTranscript)
 
   const noMatch: VoiceMatchResult = {
@@ -166,6 +179,48 @@ export function matchVoiceCommand(rawTranscript: string, folders: FolderLabel[])
     matched: false,
     confidence: 0,
     kind: 'none'
+  }
+
+  // Check for "new folder <name>" / "create folder <name>" voice command first
+  const createMatch = baseCleaned.match(CREATE_FOLDER_PREFIX)
+  if (createMatch) {
+    const rawName = createMatch[1]
+      .replace(/\s+please$/i, '')
+      .trim()
+    const words = rawName.split(/\s+/).filter(Boolean)
+
+    if (
+      rawName.length >= 2 &&
+      words.length >= 1 &&
+      words.length <= 4 &&
+      !WHISPER_HALLUCINATIONS.has(rawName)
+    ) {
+      // If a folder with this exact name already exists, route directly to it
+      const existing = folders.find((f) => f.name.toLowerCase() === rawName.toLowerCase())
+      if (existing) {
+        return {
+          rawTranscript,
+          normalizedTranscript: baseCleaned,
+          matched: true,
+          confidence: 1,
+          kind: 'folder',
+          folderId: existing.id,
+          folderName: existing.name
+        }
+      }
+
+      const formattedName = toTitleCase(rawName)
+      return {
+        rawTranscript,
+        normalizedTranscript: baseCleaned,
+        matched: true,
+        confidence: 1,
+        kind: 'create_folder',
+        newFolderName: formattedName,
+        folderName: formattedName
+      }
+    }
+    return noMatch
   }
 
   if (!normalized || normalized.length < 2 || WHISPER_HALLUCINATIONS.has(normalized)) {

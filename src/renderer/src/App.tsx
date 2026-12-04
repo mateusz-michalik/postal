@@ -397,10 +397,68 @@ export function App() {
     [findDropTargetAtPoint, executeTrash, executeArchive, orderedFolders, executeMoveToFolder]
   )
 
+  const executeCreateAndMove = useCallback(
+    async (folderName: string) => {
+      if (actionLockRef.current) return
+      actionLockRef.current = true
+      try {
+        const created = await window.postal.createFolder(folderName)
+        setSnapshot(created.snapshot)
+
+        if (!currentStack) {
+          showToast(`Created folder "${created.folder.name}"`, created.folder.color, false)
+          return
+        }
+
+        // Wait briefly for the new folder pocket to mount on the rail before computing its fly vector
+        await new Promise((r) => setTimeout(r, 70))
+
+        const emailIds = currentStack.emails.map((e) => e.id)
+        const count = emailIds.length
+        const { dx, dy } = computeFlyVector(created.folder.id)
+
+        setFlyingOut({
+          stackId: currentStack.id,
+          dx,
+          dy,
+          label: `+ ${created.folder.name}`,
+          color: created.folder.color
+        })
+        pulseTarget(created.folder.id)
+
+        await new Promise((r) => setTimeout(r, 230))
+        const nextSnap = await window.postal.applyTriage({
+          emailIds,
+          action: 'move',
+          targetLabelId: created.folder.id,
+          targetLabelName: created.folder.name
+        })
+        setSnapshot(nextSnap)
+        showToast(
+          `Created "${created.folder.name}" & moved ${count === 1 ? '1 email' : `${count} emails`}`,
+          created.folder.color,
+          true
+        )
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : `Could not create folder "${folderName}"`,
+          '#F43F5E',
+          false
+        )
+      } finally {
+        setFlyingOut(null)
+        actionLockRef.current = false
+      }
+    },
+    [currentStack, computeFlyVector, pulseTarget, showToast]
+  )
+
   // Handle offline Whisper voice commands
   const handleVoiceCommand = useCallback(
     (match: VoiceMatchResult) => {
-      if (match.kind === 'folder' && match.folderId) {
+      if (match.kind === 'create_folder' && match.newFolderName) {
+        void executeCreateAndMove(match.newFolderName)
+      } else if (match.kind === 'folder' && match.folderId) {
         const folder = orderedFolders.find((f) => f.id === match.folderId)
         if (folder) void executeMoveToFolder(folder)
       } else if (match.kind === 'trash') {
@@ -422,6 +480,7 @@ export function App() {
     },
     [
       orderedFolders,
+      executeCreateAndMove,
       executeMoveToFolder,
       executeTrash,
       executeArchive,

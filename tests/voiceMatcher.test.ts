@@ -42,4 +42,31 @@ describe('matchVoiceCommand', () => {
     expect(matchVoiceCommand('Thanks for watching!', railFolders).matched).toBe(false)
     expect(matchVoiceCommand('hey what do you want for dinner tonight', railFolders).matched).toBe(false)
   })
+
+  it('parses "new folder <name>" and variants into create_folder commands', () => {
+    const res1 = matchVoiceCommand('New folder: health.', railFolders)
+    expect(res1.matched).toBe(true)
+    expect(res1.kind).toBe('create_folder')
+    expect(res1.newFolderName).toBe('Health')
+
+    const res2 = matchVoiceCommand('new folder, car maintenance!', railFolders)
+    expect(res2.matched).toBe(true)
+    expect(res2.kind).toBe('create_folder')
+    expect(res2.newFolderName).toBe('Car Maintenance')
+
+    const res3 = matchVoiceCommand('create a new folder called subscriptions please', railFolders)
+    expect(res3.matched).toBe(true)
+    expect(res3.kind).toBe('create_folder')
+    expect(res3.newFolderName).toBe('Subscriptions')
+
+    // If the folder already exists, routes straight to that folder instead of duplicating
+    const existing = matchVoiceCommand('new folder shopping', railFolders)
+    expect(existing.matched).toBe(true)
+    expect(existing.kind).toBe('folder')
+    expect(existing.folderName).toBe('Shopping')
+
+    // Rejects bare "new folder" with no name or overly long rambling sentences
+    expect(matchVoiceCommand('new folder', railFolders).matched).toBe(false)
+    expect(matchVoiceCommand('new folder this is way too many random words here', railFolders).matched).toBe(false)
+  })
 })

@@ -158,7 +158,9 @@ export function ActionBar({
             lastVoiceResult.matched ? (
               <span className="font-medium text-emerald-700 dark:text-emerald-400">
                 Heard &ldquo;{lastVoiceResult.normalizedTranscript}&rdquo; →{' '}
-                {lastVoiceResult.folderName || lastVoiceResult.kind}
+                {lastVoiceResult.kind === 'create_folder'
+                  ? `+ ${lastVoiceResult.newFolderName}`
+                  : lastVoiceResult.folderName || lastVoiceResult.kind}
               </span>
             ) : (
               <span className="text-stone-400 dark:text-stone-500">
@@ -167,7 +169,7 @@ export function ActionBar({
             )
           ) : voiceEnabled && micActive ? (
             <span className="text-stone-400 dark:text-stone-500">
-              Say a folder name, &ldquo;delete&rdquo;, &ldquo;archive&rdquo;, &ldquo;skip&rdquo;, or &ldquo;undo&rdquo; · 100% local
+              Say a folder name, &ldquo;new folder …&rdquo;, &ldquo;delete&rdquo;, &ldquo;archive&rdquo;, or &ldquo;undo&rdquo; · 100% local
             </span>
           ) : (
             <span className="text-stone-400 dark:text-stone-500">

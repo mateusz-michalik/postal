@@ -5,8 +5,8 @@ import type { FolderLabel, VoiceMatchResult, WhisperState } from '@shared/types'
 const TARGET_SAMPLE_RATE = 16000
 const PRE_ROLL_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.32) // 320ms pre-roll
 const MIN_SPEECH_MS = 160
-const SILENCE_HANGOVER_MS = 460
-const MAX_UTTERANCE_MS = 3200
+const SILENCE_HANGOVER_MS = 540
+const MAX_UTTERANCE_MS = 4200
 
 function resampleTo16k(input: Float32Array, inputRate: number): Float32Array {
   if (inputRate === TARGET_SAMPLE_RATE) return input
