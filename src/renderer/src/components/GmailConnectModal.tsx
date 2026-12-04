@@ -148,6 +148,12 @@ export function GmailConnectModal({
                 Disconnect
               </button>
             </div>
+            {syncStatus.errorMessage && (
+              <div className="rounded-2xl border border-rose-500/25 bg-rose-50/80 p-3.5 text-xs leading-relaxed break-words text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                <div className="font-semibold">Last sync error</div>
+                <div className="mt-1">{syncStatus.errorMessage}</div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="mt-5 space-y-5">

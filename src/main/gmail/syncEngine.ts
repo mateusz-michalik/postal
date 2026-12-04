@@ -54,6 +54,15 @@ export class GmailSyncEngine {
     this.emitStatus()
 
     try {
+      // 0. Refresh profile email if sign-in occurred before Gmail API was enabled
+      if (!this.auth.getAccountEmail() || this.auth.getAccountEmail() === 'Connected Gmail') {
+        const profile = await this.client.getProfile()
+        if (profile.emailAddress) {
+          this.store.setKv('gmail_account_email', profile.emailAddress)
+          this.emitStatus()
+        }
+      }
+
       // 1. Sync user labels first
       const remoteLabels = await this.client.listLabels()
       this.store.upsertLabels(remoteLabels)

@@ -157,7 +157,7 @@ export function TopBar({
             <button
               type="button"
               onClick={onOpenGmailModal}
-              className="inline-flex items-center gap-1.5 rounded-full border border-stone-900/10 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50 dark:border-white/10 dark:bg-zinc-800 dark:text-stone-200"
+              className="inline-flex items-center gap-1.5 rounded-full border border-stone-900/10 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50 dark:border-white/10 dark:bg-zinc-800 dark:text-stone-200 dark:hover:bg-zinc-700"
               title={syncStatus.errorMessage || 'Gmail connection settings'}
             >
               <span
