@@ -9,6 +9,7 @@ import {
 import type {
   AppMode,
   AppSnapshot,
+  ClusterMode,
   FolderLabel,
   SortOrder,
   VoiceMatchResult
@@ -30,6 +31,15 @@ const MAGNETIC_PADDING_PX = 18
 export function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null)
   const [sortOrder, setSortOrder] = useState<SortOrder>('largest')
+  const [clusterMode, setClusterMode] = useState<ClusterMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('postal_cluster_mode')
+      if (saved === 'strict' || saved === 'brand' || saved === 'smart') return saved
+    } catch {
+      // ignore
+    }
+    return 'strict'
+  })
   const [darkMode, setDarkMode] = useState(
     () => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
   )
@@ -38,6 +48,7 @@ export function App() {
   // Per-session stack refinement state
   const [standaloneIds, setStandaloneIds] = useState<Set<string>>(() => new Set())
   const [expandedSenders, setExpandedSenders] = useState<Set<string>>(() => new Set())
+  const [excludedSmartSenders, setExcludedSmartSenders] = useState<Set<string>>(() => new Set())
   const [skippedStackIds, setSkippedStackIds] = useState<Set<string>>(() => new Set())
   const [activeCardIndex, setActiveCardIndex] = useState(0)
 
@@ -116,11 +127,21 @@ export function App() {
     if (!snapshot) return []
     return buildEmailStacks(snapshot.emails, {
       sortOrder,
+      clusterMode,
       standaloneIds,
       expandedSenders,
+      excludedSmartSenders,
       skippedStackIds
     })
-  }, [snapshot, sortOrder, standaloneIds, expandedSenders, skippedStackIds])
+  }, [
+    snapshot,
+    sortOrder,
+    clusterMode,
+    standaloneIds,
+    expandedSenders,
+    excludedSmartSenders,
+    skippedStackIds
+  ])
 
   const currentStack = stacks[0] || null
 
@@ -321,6 +342,39 @@ export function App() {
         return next
       })
       showToast('Pulled 1 email out of stack for individual review', '#F59E0B', false)
+    },
+    [showToast]
+  )
+
+  const handleExcludeSenderFromGroup = useCallback(
+    (fromEmail: string, fromName: string) => {
+      const key = normalizeSenderKey(fromEmail)
+      setExcludedSmartSenders((prev) => {
+        const next = new Set(prev)
+        next.add(key)
+        return next
+      })
+      showToast(`Pulled ${fromName} out into its own stack`, '#F59E0B', false)
+    },
+    [showToast]
+  )
+
+  const handleChangeClusterMode = useCallback(
+    (nextMode: ClusterMode) => {
+      setClusterMode(nextMode)
+      setExcludedSmartSenders(new Set())
+      try {
+        window.localStorage.setItem('postal_cluster_mode', nextMode)
+      } catch {
+        // ignore
+      }
+      const label =
+        nextMode === 'strict'
+          ? 'Strict grouping — exact sender + subject'
+          : nextMode === 'brand'
+            ? 'Brand grouping — root domain (promos split)'
+            : 'Smart grouping — cross-vendor intents with Outlier Shields'
+      showToast(label, nextMode === 'smart' ? '#8B5CF6' : '#A8A29E', false)
     },
     [showToast]
   )
@@ -551,6 +605,7 @@ export function App() {
     const nextSnap = await window.postal.setMode(mode)
     setStandaloneIds(new Set())
     setExpandedSenders(new Set())
+    setExcludedSmartSenders(new Set())
     setSkippedStackIds(new Set())
     setSnapshot(nextSnap)
   }
@@ -559,9 +614,10 @@ export function App() {
     const nextSnap = await window.postal.resetDemo()
     setStandaloneIds(new Set())
     setExpandedSenders(new Set())
+    setExcludedSmartSenders(new Set())
     setSkippedStackIds(new Set())
     setSnapshot(nextSnap)
-    showToast('Reset Demo Inbox (141 emails)', '#D95D39', false)
+    showToast(`Reset Demo Inbox (${nextSnap.emails.length} emails)`, '#D95D39', false)
   }
 
   if (!snapshot) {
@@ -586,9 +642,11 @@ export function App() {
         processedCount={snapshot.processedCount}
         initialTotal={snapshot.totalInitialInboxCount}
         sortOrder={sortOrder}
+        clusterMode={clusterMode}
         syncStatus={snapshot.syncStatus}
         darkMode={darkMode}
         onChangeSort={setSortOrder}
+        onChangeClusterMode={handleChangeClusterMode}
         onOpenGmailModal={() => setGmailModalOpen(true)}
         onSwitchMode={(m) => void handleSwitchMode(m)}
         onResetDemo={() => void handleResetDemo()}
@@ -624,6 +682,7 @@ export function App() {
               flyingOut={flyingOut}
               onChangeIndex={setActiveCardIndex}
               onEjectEmail={handleEjectEmail}
+              onExcludeSenderFromGroup={handleExcludeSenderFromGroup}
               onToggleSenderExpand={handleToggleSenderExpand}
               onDragMove={handleDragMove}
               onDragDrop={handleDragDrop}
@@ -680,14 +739,16 @@ export function App() {
             <div className="mt-4 text-[11px] text-stone-400 dark:text-stone-500">
               Up next:{' '}
               <span className="font-medium text-stone-600 dark:text-stone-300">
-                {stacks[1].fromName}
+                {stacks[1].groupBadgeLabel || stacks[1].fromName}
               </span>{' '}
               (
               {stacks[1].emails.length === 1
                 ? '1 email'
                 : stacks[1].isThread
                   ? `${stacks[1].emails.length}-msg thread`
-                  : `${stacks[1].emails.length} similar`}
+                  : stacks[1].groupKind === 'smart'
+                    ? `${stacks[1].emails.length} emails`
+                    : `${stacks[1].emails.length} similar`}
               )
             </div>
           )}

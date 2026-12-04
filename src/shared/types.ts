@@ -2,6 +2,10 @@ export type AppMode = 'demo' | 'gmail'
 
 export type SortOrder = 'largest' | 'newest' | 'oldest'
 
+export type ClusterMode = 'strict' | 'brand' | 'smart'
+
+export type StackGroupKind = 'thread' | 'strict' | 'brand' | 'smart' | 'sender' | 'single'
+
 export interface FolderLabel {
   id: string
   name: string
@@ -42,9 +46,21 @@ export interface EmailMessage {
   clusterKey?: string
 }
 
+export interface StackSenderSummary {
+  fromEmail: string
+  fromName: string
+  count: number
+}
+
 export interface EmailStack {
   id: string
   clusterKey: string
+  /** High-level grouping strategy that produced this stack */
+  groupKind?: StackGroupKind
+  /** Human-readable group title for Smart/Brand stacks (e.g. "Shipping & Delivery", "Amazon · Promos") */
+  groupBadgeLabel?: string
+  /** Per-sender counts when a stack spans multiple senders (e.g. Smart cross-vendor buckets) */
+  senderBreakdown?: StackSenderSummary[]
   /** True when all emails in this stack belong to a single Gmail conversation thread */
   isThread?: boolean
   /** Distinct participant display names when this stack is a multi-message thread */

@@ -1,4 +1,11 @@
-import type { EmailMessage, EmailStack, SortOrder } from './types'
+import type {
+  ClusterMode,
+  EmailMessage,
+  EmailStack,
+  SortOrder,
+  StackGroupKind,
+  StackSenderSummary
+} from './types'
 
 const SYSTEM_LABEL_IDS = new Set([
   'INBOX',
@@ -15,6 +22,98 @@ const SYSTEM_LABEL_IDS = new Set([
   'CATEGORY_UPDATES',
   'CATEGORY_FORUMS'
 ])
+
+/**
+ * Consumer webmail domains where different people share the same domain.
+ * Never merge different individuals under "gmail" or "outlook" in Brand mode.
+ */
+const PERSONAL_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'hotmail.com',
+  'hotmail.com.au',
+  'hotmail.co.uk',
+  'live.com',
+  'live.com.au',
+  'msn.com',
+  'yahoo.com',
+  'yahoo.com.au',
+  'yahoo.co.uk',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'proton.me',
+  'protonmail.com',
+  'fastmail.com',
+  'hey.com',
+  'aol.com',
+  'bigpond.com',
+  'bigpond.net.au',
+  'optusnet.com.au'
+])
+
+const MULTI_PART_TLDS = new Set([
+  'com.au',
+  'net.au',
+  'org.au',
+  'edu.au',
+  'gov.au',
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'co.nz',
+  'org.nz',
+  'co.jp',
+  'com.sg',
+  'com.br',
+  'co.za',
+  'co.in',
+  'com.hk'
+])
+
+const SOCIAL_BRAND_KEYS = new Set([
+  'linkedin',
+  'facebook',
+  'facebookmail',
+  'instagram',
+  'twitter',
+  'x',
+  'reddit',
+  'redditmail',
+  'youtube',
+  'tiktok',
+  'pinterest',
+  'meetup',
+  'nextdoor',
+  'quora',
+  'discord',
+  'strava'
+])
+
+/**
+ * High-risk exception keywords that trigger the Outlier Shield in Smart mode,
+ * keeping disputes, warranties, refunds, overdue notices, etc. out of bulk cross-vendor stacks.
+ */
+const OUTLIER_EXCEPTION_REGEX =
+  /\b(?:refund|return\s+(?:label|request|approved|processed)|warranty|dispute|chargeback|overdue|final\s+notice|past\s+due|payment\s+failed|failed\s+payment|card\s+declined|declined|suspended|action\s+required|recall|fraud|unauthori[sz]ed|legal\s+notice|debt\s+collection)\b/i
+
+const PROMO_TEXT_REGEX =
+  /\b(?:flash\s+sale|clearance|%\s*off|black\s+friday|cyber\s+monday|mega\s+deals?|voucher\s+expires|exclusive\s+offer|limited\s+time|final\s+hours|sitewide|free\s+(?:express\s+)?shipping|price\s+drop|early\s+access|don['’]t\s+miss\s+out|shop\s+now|weekend\s+deals?)\b/i
+
+const PROMO_SENDER_PREFIX_REGEX = /^(?:deals|promo|promos|marketing|newsletter|news|offers|sales|shop|store)@/i
+
+const SECURITY_INTENT_REGEX =
+  /\b(?:verification\s+code|security\s+code|one-?time\s+(?:passcode|password|code|pin)|netcode|\botp\b|2fa|two-?factor|sign-?in\s+(?:attempt|alert|code|notification)|new\s+(?:login|sign-?in|device)|reset\s+your\s+password|password\s+reset|confirm\s+your\s+email|magic\s+link|login\s+link)\b/i
+
+const SHIPPING_INTENT_REGEX =
+  /\b(?:is\s+on\s+the\s+way|has\s+shipped|has\s+been\s+shipped|order\s+shipped|dispatched|out\s+for\s+delivery|has\s+been\s+delivered|was\s+delivered|arriving\s+(?:today|tomorrow)|tracking\s+(?:update|number)|parcel\s+(?:is|has|ready|locker|arriving)|delivery\s+update|your\s+package|on\s+board\s+for\s+delivery)\b/i
+
+const RECEIPT_INTENT_REGEX =
+  /\b(?:order\s+confirm(?:ed|ation)|thanks?\s+for\s+your\s+(?:order|purchase)|your\s+receipt\s+from|e-?receipt|payment\s+(?:confirmation|received)|receipt\s+for\s+your\s+payment|booking\s+confirmation)\b/i
+
+const BILLS_INTENT_REGEX =
+  /\b(?:(?:electricity|gas|water|internet|nbn|mobile|phone|utility|council|rates)\s+bill|your\s+(?:monthly\s+|quarterly\s+)?(?:bill|e-?statement|statement|invoice)\s+(?:is\s+ready|for)|invoice\s*#|monthly\s+(?:e-?)?statement|account\s+statement)\b/i
 
 /**
  * Common shipping/notification prefix templates where the suffix is just a variable item/event name.
@@ -79,7 +178,7 @@ export function normalizeSubjectTemplate(rawSubject: string): string {
   )
   s = s.replace(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/gi, '<day>')
 
-  // Strip remaining standalone multi-digit numbers (4+ digits or account tails)
+  // Strip remaining standalone multi-digit numbers (3+ digits or account tails)
   s = s.replace(/\b\d{3,}\b/g, '<num>')
 
   // Lowercase & normalize whitespace/punctuation
@@ -105,25 +204,155 @@ export function extractUserLabelIds(labelIds: string[]): string[] {
   return labelIds.filter((id) => !SYSTEM_LABEL_IDS.has(id))
 }
 
+/**
+ * Extracts a normalized brand key from a sender's email domain (e.g.
+ * "ship-confirm@amazon.com.au" -> "amazon", "ebay@reply1.ebay.com.au" -> "ebay").
+ * Returns null for personal consumer webmail domains so different people never collide.
+ */
+export function extractBrandKey(fromEmail: string): string | null {
+  const normalized = normalizeSenderKey(fromEmail)
+  const atIdx = normalized.lastIndexOf('@')
+  if (atIdx < 0) return null
+  const domain = normalized.slice(atIdx + 1).trim()
+  if (!domain || !domain.includes('.')) return null
+  if (PERSONAL_EMAIL_DOMAINS.has(domain)) return null
+
+  const parts = domain.split('.').filter(Boolean)
+  if (parts.length < 2) return null
+
+  const lastTwo = parts.slice(-2).join('.')
+  if (MULTI_PART_TLDS.has(lastTwo) && parts.length >= 3) {
+    return parts[parts.length - 3]
+  }
+  return parts[parts.length - 2]
+}
+
+function formatBrandLabel(brandKey: string, fallbackName: string): string {
+  // Prefer clean human sender display name when short & tidy, else title-case the brand key
+  const cleaned = (fallbackName || '').trim()
+  if (cleaned && !cleaned.includes('@') && cleaned.length <= 24) {
+    return cleaned
+  }
+  return brandKey.charAt(0).toUpperCase() + brandKey.slice(1)
+}
+
+export function isPromotionalEmail(email: EmailMessage): boolean {
+  if (email.labelIds.includes('CATEGORY_PROMOTIONS')) return true
+  const sender = normalizeSenderKey(email.fromEmail)
+  if (PROMO_SENDER_PREFIX_REGEX.test(sender)) return true
+  const text = `${email.subject} ${email.snippet}`
+  return PROMO_TEXT_REGEX.test(text)
+}
+
+export function hasOutlierExceptionSignal(email: EmailMessage): boolean {
+  const text = `${email.subject} ${email.snippet}`
+  return OUTLIER_EXCEPTION_REGEX.test(text)
+}
+
+function emailHasRealAttachments(email: EmailMessage): boolean {
+  return Boolean(email.hasAttachments || (email.attachments && email.attachments.length > 0))
+}
+
+export interface SmartIntentMatch {
+  key: string
+  label: string
+}
+
+/**
+ * Classifies a single-message email into a high-confidence cross-vendor Smart Intent bucket.
+ * Applies Outlier Shields automatically:
+ * - Exception keywords (refund/warranty/overdue/dispute/fraud/etc.) are never swept in
+ * - Existing user-labeled emails stay out of generic cross-vendor buckets
+ * - Attachment-bearing emails are shielded from volatile Shipping/Promo/Social/Security buckets
+ */
+export function classifySmartIntent(email: EmailMessage): SmartIntentMatch | null {
+  // Shield 1: Never pull already user-labeled emails into generic cross-vendor buckets
+  if (extractUserLabelIds(email.labelIds).length > 0) return null
+
+  // Shield 2: Never pull exception/dispute/warranty/overdue emails into cross-vendor buckets
+  if (hasOutlierExceptionSignal(email)) return null
+
+  const hasAttachments = emailHasRealAttachments(email)
+  const sender = normalizeSenderKey(email.fromEmail)
+  const brand = extractBrandKey(sender)
+  const text = `${email.subject} ${email.snippet}`
+
+  // 1. Security Codes & Login Alerts (shielded if attachments present)
+  if (!hasAttachments && SECURITY_INTENT_REGEX.test(text)) {
+    return { key: 'smart::security', label: 'Security Codes & Logins' }
+  }
+
+  // 2. Shipping & Delivery Updates (shielded if attachments present — e.g. warranty PDFs!)
+  if (!hasAttachments && (SHIPPING_INTENT_REGEX.test(text) || sender.startsWith('ship-confirm@'))) {
+    return { key: 'smart::shipping', label: 'Shipping & Delivery' }
+  }
+
+  // 3. Bills, Invoices & Monthly Statements (attachments expected here)
+  if (BILLS_INTENT_REGEX.test(text)) {
+    return { key: 'smart::bills', label: 'Bills & Statements' }
+  }
+
+  // 4. Order Confirmations & Receipts (attachments expected here)
+  if (RECEIPT_INTENT_REGEX.test(text)) {
+    return { key: 'smart::receipts', label: 'Order Receipts & Bookings' }
+  }
+
+  // 5. Social & Network Notifications (shielded if attachments present)
+  if (
+    !hasAttachments &&
+    (email.labelIds.includes('CATEGORY_SOCIAL') || (brand !== null && SOCIAL_BRAND_KEYS.has(brand)))
+  ) {
+    return { key: 'smart::social', label: 'Social Notifications' }
+  }
+
+  // 6. Promotions & Newsletters (shielded if attachments present)
+  if (!hasAttachments && isPromotionalEmail(email)) {
+    return { key: 'smart::promos', label: 'Promotions & Newsletters' }
+  }
+
+  return null
+}
+
 export interface BuildStacksOptions {
   sortOrder: SortOrder
+  /** Clustering granularity: 'strict' (default), 'brand' (root domain), or 'smart' (cross-vendor intents) */
+  clusterMode?: ClusterMode
   /** Email IDs manually pulled out of a stack as outliers */
   standaloneIds?: Set<string>
   /** Sender email addresses explicitly expanded to group all emails from that sender */
   expandedSenders?: Set<string>
+  /** Sender email addresses explicitly pulled out of cross-vendor Smart/Brand buckets */
+  excludedSmartSenders?: Set<string>
   /** Stack IDs skipped in the current session (pushed to the end of the queue) */
   skippedStackIds?: Set<string>
+}
+
+interface InternalBucket {
+  emails: EmailMessage[]
+  groupKind: StackGroupKind
+  groupBadgeLabel?: string
+  isSenderExpanded: boolean
+  isThread: boolean
 }
 
 /**
  * Groups inbox emails into actionable card stacks:
  * 1. Gmail conversation threads (shared threadId with 2+ inbox messages) are always
  *    kept together as a single Thread card so replies never split apart and always move together.
- * 2. Single-message emails are clustered by sender + normalized subject template (or by sender
- *    when expanded), respecting manual outlier ejections, sort order, and skipped stacks.
+ * 2. Single-message emails are clustered according to clusterMode:
+ *    - 'strict': Exact sender + normalized subject template (highest precision, fewest outliers)
+ *    - 'brand': Root domain/brand rollup, splitting Promotions from Non-Promotions
+ *    - 'smart': Cross-vendor Intent Buckets with Outlier Shields, falling back to Strict
  */
 export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOptions): EmailStack[] {
-  const { sortOrder, standaloneIds = new Set(), expandedSenders = new Set(), skippedStackIds = new Set() } = options
+  const {
+    sortOrder,
+    clusterMode = 'strict',
+    standaloneIds = new Set(),
+    expandedSenders = new Set(),
+    excludedSmartSenders = new Set(),
+    skippedStackIds = new Set()
+  } = options
 
   // Step 1: Partition all INBOX messages by Gmail threadId first so threaded replies stay unified
   const byThread = new Map<string, EmailMessage[]>()
@@ -138,14 +367,24 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
     }
   }
 
-  const buckets = new Map<
-    string,
-    { emails: EmailMessage[]; isSenderExpanded: boolean; isThread: boolean }
-  >()
+  const buckets = new Map<string, InternalBucket>()
+
+  const pushToBucket = (
+    key: string,
+    items: EmailMessage[],
+    meta: Omit<InternalBucket, 'emails'>
+  ) => {
+    const existing = buckets.get(key)
+    if (existing) {
+      existing.emails.push(...items)
+    } else {
+      buckets.set(key, { emails: [...items], ...meta })
+    }
+  }
 
   for (const [threadId, threadEmails] of byThread.entries()) {
     if (threadEmails.length > 1) {
-      // Multi-message Gmail thread: keep all messages of the conversation unified
+      // Multi-message Gmail thread: always keep all messages of the conversation unified
       const uniqueSenders = new Set(threadEmails.map((m) => normalizeSenderKey(m.fromEmail)))
       const singleSender = uniqueSenders.size === 1 ? Array.from(uniqueSenders)[0] : null
 
@@ -155,12 +394,19 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
         if (existing) {
           existing.emails.push(...threadEmails)
           existing.isThread = false
+          existing.groupKind = 'sender'
         } else {
-          buckets.set(key, { emails: [...threadEmails], isSenderExpanded: true, isThread: false })
+          buckets.set(key, {
+            emails: [...threadEmails],
+            groupKind: 'sender',
+            isSenderExpanded: true,
+            isThread: false
+          })
         }
       } else {
         buckets.set(`thread::${threadId}`, {
           emails: [...threadEmails],
+          groupKind: 'thread',
           isSenderExpanded: false,
           isThread: true
         })
@@ -168,29 +414,67 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
       continue
     }
 
-    // Single-message thread: cluster by sender + normalized subject template
+    // Single-message thread
     const email = threadEmails[0]
     const isStandalone = email.isStandalone || standaloneIds.has(email.id)
     const senderKey = normalizeSenderKey(email.fromEmail)
 
-    let bucketKey: string
-    let isSenderExpanded = false
-
     if (isStandalone) {
-      bucketKey = `standalone::${email.id}`
-    } else if (expandedSenders.has(senderKey)) {
-      bucketKey = `sender::${senderKey}`
-      isSenderExpanded = true
-    } else {
-      bucketKey = email.clusterKey || computeClusterKey(email)
+      pushToBucket(`standalone::${email.id}`, [email], {
+        groupKind: 'single',
+        isSenderExpanded: false,
+        isThread: false
+      })
+      continue
     }
 
-    const existing = buckets.get(bucketKey)
-    if (existing) {
-      existing.emails.push(email)
-    } else {
-      buckets.set(bucketKey, { emails: [email], isSenderExpanded, isThread: false })
+    if (expandedSenders.has(senderKey)) {
+      pushToBucket(`sender::${senderKey}`, [email], {
+        groupKind: 'sender',
+        isSenderExpanded: true,
+        isThread: false
+      })
+      continue
     }
+
+    const senderExcludedFromSmart = excludedSmartSenders.has(senderKey)
+
+    if (clusterMode === 'smart' && !senderExcludedFromSmart) {
+      const intent = classifySmartIntent(email)
+      if (intent) {
+        pushToBucket(intent.key, [email], {
+          groupKind: 'smart',
+          groupBadgeLabel: intent.label,
+          isSenderExpanded: false,
+          isThread: false
+        })
+        continue
+      }
+    }
+
+    if (clusterMode === 'brand' && !senderExcludedFromSmart) {
+      const brand = extractBrandKey(senderKey)
+      if (brand) {
+        const isPromo = isPromotionalEmail(email)
+        const subBucket = isPromo ? 'promo' : 'updates'
+        const brandLabel = formatBrandLabel(brand, email.fromName)
+        pushToBucket(`brand::${brand}::${subBucket}`, [email], {
+          groupKind: 'brand',
+          groupBadgeLabel: isPromo ? `${brandLabel} · Promotions` : brandLabel,
+          isSenderExpanded: false,
+          isThread: false
+        })
+        continue
+      }
+    }
+
+    // Default / Fallback: Strict mode (exact sender + normalized subject template)
+    const strictKey = email.clusterKey || computeClusterKey(email)
+    pushToBucket(strictKey, [email], {
+      groupKind: 'strict',
+      isSenderExpanded: false,
+      isThread: false
+    })
   }
 
   const stacks: EmailStack[] = []
@@ -203,18 +487,38 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
 
     const labelSet = new Set<string>()
     const participantSet = new Set<string>()
+    const senderMap = new Map<string, StackSenderSummary>()
+
     for (const msg of sortedEmails) {
       if (msg.fromName || msg.fromEmail) {
         participantSet.add(msg.fromName || msg.fromEmail)
+      }
+      const sk = normalizeSenderKey(msg.fromEmail)
+      const existingSender = senderMap.get(sk)
+      if (existingSender) {
+        existingSender.count++
+      } else {
+        senderMap.set(sk, {
+          fromEmail: msg.fromEmail,
+          fromName: msg.fromName || msg.fromEmail,
+          count: 1
+        })
       }
       for (const l of extractUserLabelIds(msg.labelIds)) {
         labelSet.add(l)
       }
     }
 
+    const senderBreakdown = Array.from(senderMap.values()).sort((a, b) => b.count - a.count)
+    const effectiveGroupKind: StackGroupKind =
+      sortedEmails.length === 1 && !bucket.isThread ? 'single' : bucket.groupKind
+
     stacks.push({
       id: clusterKey,
       clusterKey,
+      groupKind: effectiveGroupKind,
+      groupBadgeLabel: sortedEmails.length > 1 ? bucket.groupBadgeLabel : undefined,
+      senderBreakdown: senderBreakdown.length > 1 ? senderBreakdown : undefined,
       isThread: bucket.isThread,
       participants: bucket.isThread ? Array.from(participantSet) : undefined,
       isSenderExpanded: bucket.isSenderExpanded,

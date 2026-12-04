@@ -1,14 +1,17 @@
 import {
   ArrowDownWideNarrow,
+  Building2,
   CalendarArrowDown,
   CalendarArrowUp,
   HelpCircle,
+  Layers,
   Moon,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Sun
 } from 'lucide-react'
-import type { AppMode, SortOrder, SyncStatus } from '@shared/types'
+import type { AppMode, ClusterMode, SortOrder, SyncStatus } from '@shared/types'
 import postalIcon from '../assets/postal-icon.png'
 
 interface TopBarProps {
@@ -18,9 +21,11 @@ interface TopBarProps {
   processedCount: number
   initialTotal: number
   sortOrder: SortOrder
+  clusterMode: ClusterMode
   syncStatus: SyncStatus
   darkMode: boolean
   onChangeSort: (sort: SortOrder) => void
+  onChangeClusterMode: (mode: ClusterMode) => void
   onOpenGmailModal: () => void
   onSwitchMode: (mode: AppMode) => void
   onResetDemo: () => void
@@ -36,9 +41,11 @@ export function TopBar({
   processedCount,
   initialTotal,
   sortOrder,
+  clusterMode,
   syncStatus,
   darkMode,
   onChangeSort,
+  onChangeClusterMode,
   onOpenGmailModal,
   onSwitchMode,
   onResetDemo,
@@ -87,45 +94,93 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Center: Sort order pills */}
-      <div className="titlebar-no-drag flex items-center rounded-full border border-stone-900/8 bg-stone-100/90 p-0.5 text-xs dark:border-white/10 dark:bg-zinc-800/80">
-        <button
-          type="button"
-          onClick={() => onChangeSort('largest')}
-          className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition-all ${
-            sortOrder === 'largest'
-              ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
-              : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
-          }`}
-          title="Biggest stacks first — fastest way to clear thousands of emails"
+      {/* Center: Clustering mode & Sort order pills */}
+      <div className="titlebar-no-drag flex items-center gap-2">
+        <div
+          className="flex items-center rounded-full border border-stone-900/8 bg-stone-100/90 p-0.5 text-xs dark:border-white/10 dark:bg-zinc-800/80"
+          role="group"
+          aria-label="Grouping mode"
         >
-          <ArrowDownWideNarrow className="h-3.5 w-3.5" />
-          Largest
-        </button>
-        <button
-          type="button"
-          onClick={() => onChangeSort('newest')}
-          className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition-all ${
-            sortOrder === 'newest'
-              ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
-              : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
-          }`}
-        >
-          <CalendarArrowDown className="h-3.5 w-3.5" />
-          Newest
-        </button>
-        <button
-          type="button"
-          onClick={() => onChangeSort('oldest')}
-          className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition-all ${
-            sortOrder === 'oldest'
-              ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
-              : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
-          }`}
-        >
-          <CalendarArrowUp className="h-3.5 w-3.5" />
-          Oldest
-        </button>
+          <button
+            type="button"
+            onClick={() => onChangeClusterMode('strict')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all ${
+              clusterMode === 'strict'
+                ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+            title="Strict: exact sender + subject template (highest precision, fewest outliers)"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Strict
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeClusterMode('brand')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all ${
+              clusterMode === 'brand'
+                ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+            title="Brand: group by root domain (e.g. all Amazon updates together, keeping promos separate)"
+          >
+            <Building2 className="h-3.5 w-3.5" />
+            Brand
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeClusterMode('smart')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all ${
+              clusterMode === 'smart'
+                ? 'bg-[#D95D39] text-white shadow-xs'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+            title="Smart: cross-vendor intent buckets (Shipping, OTPs, Receipts, Bills, Promos, Social) with Outlier Shields"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Smart
+          </button>
+        </div>
+
+        <div className="flex items-center rounded-full border border-stone-900/8 bg-stone-100/90 p-0.5 text-xs dark:border-white/10 dark:bg-zinc-800/80">
+          <button
+            type="button"
+            onClick={() => onChangeSort('largest')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all ${
+              sortOrder === 'largest'
+                ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+            title="Biggest stacks first — fastest way to clear thousands of emails"
+          >
+            <ArrowDownWideNarrow className="h-3.5 w-3.5" />
+            Largest
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeSort('newest')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all ${
+              sortOrder === 'newest'
+                ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+          >
+            <CalendarArrowDown className="h-3.5 w-3.5" />
+            Newest
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeSort('oldest')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all ${
+              sortOrder === 'oldest'
+                ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+          >
+            <CalendarArrowUp className="h-3.5 w-3.5" />
+            Oldest
+          </button>
+        </div>
       </div>
 
       {/* Right: Account / Mode + Sync + Theme + Help */}

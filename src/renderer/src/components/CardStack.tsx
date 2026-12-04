@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { animate, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion'
 import {
+  Building2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -34,6 +35,7 @@ interface CardStackProps {
   flyingOut: FlyOutTarget | null
   onChangeIndex: (index: number) => void
   onEjectEmail: (emailId: string) => void
+  onExcludeSenderFromGroup?: (fromEmail: string, fromName: string) => void
   onToggleSenderExpand: (fromEmail: string) => void
   onDragMove: (point: { x: number; y: number } | null) => void
   onDragDrop: (point: { x: number; y: number }) => boolean
@@ -96,6 +98,7 @@ export function CardStack({
   flyingOut,
   onChangeIndex,
   onEjectEmail,
+  onExcludeSenderFromGroup,
   onToggleSenderExpand,
   onDragMove,
   onDragDrop
@@ -104,6 +107,9 @@ export function CardStack({
   const currentEmail = stack.emails[safeIndex]
   const isMulti = stack.emails.length > 1
   const isThread = Boolean(stack.isThread && isMulti)
+  const isSmartGroup = stack.groupKind === 'smart' && isMulti
+  const isBrandGroup = stack.groupKind === 'brand' && isMulti
+  const isMultiSender = Boolean(stack.senderBreakdown && stack.senderBreakdown.length > 1)
   const isFlying = flyingOut?.stackId === stack.id
 
   const [showInspector, setShowInspector] = useState(false)
@@ -309,6 +315,16 @@ export function CardStack({
                     <MessageSquare className="h-3.5 w-3.5" />
                     Thread · {stack.emails.length} messages
                   </span>
+                ) : isSmartGroup ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-500/12 px-2.5 py-0.5 text-xs font-semibold text-violet-700 dark:bg-violet-500/20 dark:text-violet-300">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {stack.groupBadgeLabel || 'Smart stack'} · {stack.emails.length}
+                  </span>
+                ) : isBrandGroup ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-600/12 px-2.5 py-0.5 text-xs font-semibold text-teal-800 dark:bg-teal-500/20 dark:text-teal-300">
+                    <Building2 className="h-3.5 w-3.5" />
+                    {stack.groupBadgeLabel || stack.fromName} · {stack.emails.length}
+                  </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D95D39]/12 px-2.5 py-0.5 text-xs font-semibold text-[#C24A27] dark:bg-[#D95D39]/20 dark:text-[#F28C6E]">
                     <Layers className="h-3.5 w-3.5" />
@@ -321,6 +337,15 @@ export function CardStack({
                     title={stack.participants.join(', ')}
                   >
                     {stack.participants.join(', ')}
+                  </span>
+                ) : isMultiSender && stack.senderBreakdown ? (
+                  <span
+                    className="text-[11px] font-medium text-stone-500 dark:text-stone-400"
+                    title={stack.senderBreakdown
+                      .map((s) => `${s.fromName} (${s.count})`)
+                      .join(', ')}
+                  >
+                    {stack.senderBreakdown.length} senders
                   </span>
                 ) : (
                   <span className="text-[11px] text-stone-400 dark:text-stone-500">
@@ -622,6 +647,47 @@ export function CardStack({
             </span>
             <span>{isThread ? 'Click to preview message' : 'Click to preview · Scissors to pull out'}</span>
           </div>
+
+          {/* Per-sender breakdown & 1-click sender pull-out for multi-sender Smart/Brand stacks */}
+          {isMultiSender && !isThread && stack.senderBreakdown && (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 border-b border-stone-900/7 px-2 pb-2 dark:border-white/8">
+              {stack.senderBreakdown.map((sender) => (
+                <div
+                  key={sender.fromEmail}
+                  className="inline-flex items-center overflow-hidden rounded-full border border-stone-900/10 bg-stone-50 text-[11px] dark:border-white/10 dark:bg-zinc-800"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstIdx = stack.emails.findIndex(
+                        (e) => e.fromEmail.toLowerCase() === sender.fromEmail.toLowerCase()
+                      )
+                      if (firstIdx >= 0) onChangeIndex(firstIdx)
+                    }}
+                    className="px-2 py-0.5 font-medium text-stone-700 transition hover:bg-stone-200/70 dark:text-stone-200 dark:hover:bg-zinc-700"
+                    title={`Jump to ${sender.fromName} (${sender.fromEmail})`}
+                  >
+                    {sender.fromName}{' '}
+                    <span className="font-mono text-[10px] opacity-60">({sender.count})</span>
+                  </button>
+                  {onExcludeSenderFromGroup && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onExcludeSenderFromGroup(sender.fromEmail, sender.fromName)
+                      }}
+                      className="border-l border-stone-900/10 px-1.5 py-0.5 text-stone-400 transition hover:bg-amber-100 hover:text-amber-900 dark:border-white/10 dark:hover:bg-amber-950 dark:hover:text-amber-300"
+                      title={`Pull all ${sender.count} emails from ${sender.fromName} out of this stack`}
+                    >
+                      <Scissors className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="mt-1 space-y-0.5">
             {stack.emails.map((item, idx) => {
               const isSelected = idx === safeIndex
@@ -646,6 +712,14 @@ export function CardStack({
                         <span className="font-semibold">{item.fromName}</span>
                         <span className="mx-1.5 opacity-40">·</span>
                         <span className="opacity-75">{item.snippet}</span>
+                      </span>
+                    ) : isMultiSender ? (
+                      <span className="truncate">
+                        <span className="font-semibold text-stone-500 dark:text-stone-400">
+                          {item.fromName}
+                        </span>
+                        <span className="mx-1.5 opacity-40">·</span>
+                        <span className="font-medium">{item.subject}</span>
                       </span>
                     ) : (
                       <span className="truncate font-medium">{item.subject}</span>

@@ -303,6 +303,90 @@ export function createDemoEmails(): EmailMessage[] {
     })
   })
 
+  // 9b. Cross-vendor shipping updates (eBay & Australia Post — stack with Amazon in Smart mode!)
+  const ebayItems = [
+    'Vintage Mechanical Keyboard Keycaps',
+    'Canon EF 50mm Lens Hood',
+    'Cast Iron Skillet Handle Cover',
+    'Bicycle Pannier Waterproof Bag',
+    'ESP32 DevKitC Microcontroller (3-Pack)'
+  ]
+  ebayItems.forEach((item, idx) => {
+    add({
+      fromName: 'eBay',
+      fromEmail: 'ebay@reply1.ebay.com.au',
+      subject: `Your eBay order of "${item}" is on the way`,
+      snippet: `Your item "${item}" has been dispatched by the seller. Track your parcel delivery online.`,
+      daysAgo: 6 + idx * 21
+    })
+  })
+
+  const ausPostParcels = ['AP982341201AU', 'AP982341540AU', 'AP982342119AU', 'AP982343008AU']
+  ausPostParcels.forEach((tracking, idx) => {
+    add({
+      fromName: 'Australia Post',
+      fromEmail: 'noreply@notifications.auspost.com.au',
+      subject: `Your AusPost parcel #${tracking} is out for delivery today`,
+      snippet: `Good news — your parcel is on board for delivery today between 10am and 2pm.`,
+      daysAgo: 4 + idx * 27
+    })
+  })
+
+  // 9c. Amazon Promotions (separate from Amazon Shipping in Brand mode!)
+  const amazonPromos = [
+    'Prime Day Early Access: Up to 45% off Home & Kitchen',
+    'Flash Sale: Save 30% on Top Electronics Today',
+    'Weekend Deals on Books, Games & Toys',
+    'Price drop on items in your Wish List'
+  ]
+  amazonPromos.forEach((subject, idx) => {
+    add({
+      fromName: 'Amazon.com.au',
+      fromEmail: 'deals@amazon.com.au',
+      subject,
+      snippet: 'Limited time deals just for Prime members. Free express shipping on eligible orders.',
+      daysAgo: 3 + idx * 12,
+      extraLabels: ['CATEGORY_PROMOTIONS']
+    })
+  })
+
+  // 9d. Cross-vendor one-time security codes & login alerts (great Smart mode trash bucket!)
+  add({
+    fromName: 'Google',
+    fromEmail: 'no-reply@accounts.google.com',
+    subject: 'Security alert: New sign-in on MacBook Pro',
+    snippet: 'Your Google Account was just signed in to from a new Mac device in Melbourne.',
+    daysAgo: 2
+  })
+  add({
+    fromName: 'GitHub',
+    fromEmail: 'noreply@github.com',
+    subject: '[GitHub] Your verification code is 492817',
+    snippet: 'Enter this one-time verification code to complete your 2FA sign-in.',
+    daysAgo: 5
+  })
+  add({
+    fromName: 'Commonwealth Bank',
+    fromEmail: 'netcode@commbank.com.au',
+    subject: 'Your NetCode security code is ready',
+    snippet: 'Use one-time passcode 883214 to verify your NetBank login. Expires in 5 minutes.',
+    daysAgo: 8
+  })
+  add({
+    fromName: 'Dropbox',
+    fromEmail: 'no-reply@dropbox.com',
+    subject: 'Your one-time security code: 610394',
+    snippet: 'Use this verification code to confirm your login on a new browser.',
+    daysAgo: 15
+  })
+  add({
+    fromName: 'Slack',
+    fromEmail: 'feedback@slack.com',
+    subject: 'Slack confirmation code: 774-209',
+    snippet: 'Enter this 6-digit verification code to sign in to your workspace.',
+    daysAgo: 19
+  })
+
   // 10. Individual standalone emails (realistic mixed bag)
   add({
     fromName: 'Dr. Emily Carter (Bright Smile Dental)',

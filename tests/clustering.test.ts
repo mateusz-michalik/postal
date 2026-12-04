@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildEmailStacks,
   countEmailsFromSender,
+  extractBrandKey,
   normalizeSubjectTemplate
 } from '@shared/clustering'
 import { createDemoEmails } from '@shared/demoData'
@@ -114,5 +115,65 @@ describe('buildEmailStacks', () => {
     expect(threadCard.participants).toContain('Samira Chen')
     // Top message is newest reply
     expect(threadCard.emails[0].snippet).toContain('2-burner stove')
+  })
+
+  it('extracts root brand keys across subdomains/country TLDs while ignoring personal webmail', () => {
+    expect(extractBrandKey('ship-confirm@amazon.com.au')).toBe('amazon')
+    expect(extractBrandKey('deals@amazon.com')).toBe('amazon')
+    expect(extractBrandKey('ebay@reply1.ebay.com.au')).toBe('ebay')
+    expect(extractBrandKey('noreply@notifications.auspost.com.au')).toBe('auspost')
+    expect(extractBrandKey('alex.rivera@gmail.com')).toBeNull()
+    expect(extractBrandKey('friend@outlook.com')).toBeNull()
+  })
+
+  it('in Brand mode, rolls up vendor aliases while separating Promotions from Updates', () => {
+    const emails = createDemoEmails()
+    const stacks = buildEmailStacks(emails, { sortOrder: 'largest', clusterMode: 'brand' })
+
+    const amazonUpdates = stacks.find((s) => s.id === 'brand::amazon::updates')
+    const amazonPromos = stacks.find((s) => s.id === 'brand::amazon::promo')
+
+    expect(amazonUpdates?.emails.length).toBe(28)
+    expect(amazonPromos?.emails.length).toBe(4)
+    expect(amazonPromos?.groupBadgeLabel).toContain('Promotions')
+  })
+
+  it('in Smart mode, clusters cross-vendor shipping & security codes while Outlier Shields protect warranty/attachments & threads', () => {
+    const emails = createDemoEmails()
+    const stacks = buildEmailStacks(emails, { sortOrder: 'largest', clusterMode: 'smart' })
+
+    // Amazon (27) + eBay (5) + AusPost (4) = 36 shipping emails in ONE stack
+    const shipping = stacks.find((s) => s.id === 'smart::shipping')
+    expect(shipping).toBeDefined()
+    expect(shipping?.groupKind).toBe('smart')
+    expect(shipping?.groupBadgeLabel).toBe('Shipping & Delivery')
+    expect(shipping?.emails.length).toBe(36)
+    expect(shipping?.senderBreakdown?.length).toBe(3)
+
+    // Outlier Shield: Sony WH-1000XM5 warranty email (has attachments + "warranty") MUST NOT be swept into Smart shipping!
+    expect(shipping?.emails.some((e) => e.subject.includes('Sony WH-1000XM5'))).toBe(false)
+
+    // Cross-vendor Security Codes & Logins (Google, GitHub, CommBank, Dropbox, Slack = 5)
+    const security = stacks.find((s) => s.id === 'smart::security')
+    expect(security?.emails.length).toBe(5)
+    expect(security?.senderBreakdown?.length).toBe(5)
+
+    // Multi-message threads stay unified and are never swept into Smart buckets
+    const camping = stacks.find((s) => s.id === 'thread::thread_demo_camping')
+    expect(camping?.isThread).toBe(true)
+    expect(camping?.emails.length).toBe(3)
+
+    // Per-sender pull-out removes eBay from Shipping & Delivery into its own stack
+    const afterPullOut = buildEmailStacks(emails, {
+      sortOrder: 'largest',
+      clusterMode: 'smart',
+      excludedSmartSenders: new Set(['ebay@reply1.ebay.com.au'])
+    })
+    const shippingAfter = afterPullOut.find((s) => s.id === 'smart::shipping')
+    expect(shippingAfter?.emails.length).toBe(31)
+    expect(shippingAfter?.senderBreakdown?.length).toBe(2)
+
+    const ebayOwnStack = afterPullOut.find((s) => s.fromEmail === 'ebay@reply1.ebay.com.au')
+    expect(ebayOwnStack?.emails.length).toBe(5)
   })
 })
