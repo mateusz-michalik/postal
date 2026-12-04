@@ -374,6 +374,19 @@ function registerIpcHandlers(): void {
     return body
   })
 
+  ipcMain.handle('postal:fetchEmailAttachments', async (_event, emailId: string) => {
+    if (currentMode === 'demo') {
+      const msg = demoEmails.find((e) => e.id === emailId)
+      return msg?.attachments ?? []
+    }
+
+    const cached = store.getEmailsByIds([emailId])[0]
+    if (cached?.attachments !== undefined) return cached.attachments
+    const attachments = await syncEngine.getClient().fetchMessageAttachments(emailId)
+    store.updateEmailAttachments(emailId, attachments)
+    return attachments
+  })
+
   // Gmail OAuth & Sync
   ipcMain.handle('postal:getOAuthConfig', () => {
     const cfg = auth.getOAuthConfig()

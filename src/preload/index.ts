@@ -17,6 +17,7 @@ const bridge: PostalBridge = {
   undoLast: () => ipcRenderer.invoke('postal:undoLast'),
   createFolder: (name: string, color?: string) => ipcRenderer.invoke('postal:createFolder', name, color),
   fetchEmailBody: (emailId: string) => ipcRenderer.invoke('postal:fetchEmailBody', emailId),
+  fetchEmailAttachments: (emailId: string) => ipcRenderer.invoke('postal:fetchEmailAttachments', emailId),
 
   getOAuthConfig: () => ipcRenderer.invoke('postal:getOAuthConfig'),
   saveOAuthConfig: (config: OAuthClientConfig) => ipcRenderer.invoke('postal:saveOAuthConfig', config),

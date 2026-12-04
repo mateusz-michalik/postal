@@ -13,6 +13,12 @@ export interface FolderLabel {
   side?: 'left' | 'right'
 }
 
+export interface EmailAttachment {
+  filename: string
+  mimeType: string
+  sizeBytes: number
+}
+
 export interface EmailMessage {
   id: string
   threadId: string
@@ -28,6 +34,8 @@ export interface EmailMessage {
   labelIds: string[]
   isUnread: boolean
   hasAttachments: boolean
+  /** Detailed attachment list when available (undefined if cached prior to attachment sync) */
+  attachments?: EmailAttachment[]
   /** If true, this email was manually pulled out of a stack as an outlier */
   isStandalone?: boolean
   /** Normalized cluster signature used for grouping */
@@ -140,6 +148,7 @@ export interface PostalBridge {
   undoLast: () => Promise<{ snapshot: AppSnapshot; undone?: UndoEntry }>
   createFolder: (name: string, color?: string) => Promise<{ folder: FolderLabel; snapshot: AppSnapshot }>
   fetchEmailBody: (emailId: string) => Promise<string>
+  fetchEmailAttachments: (emailId: string) => Promise<EmailAttachment[]>
 
   // Gmail OAuth & sync
   getOAuthConfig: () => Promise<{ hasConfig: boolean; clientId?: string }>

@@ -5,6 +5,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  FileArchive,
+  FileText,
+  Image as ImageIcon,
   Layers,
   ListFilter,
   Paperclip,
@@ -12,7 +15,7 @@ import {
   Sparkles,
   Tag
 } from 'lucide-react'
-import type { EmailStack, FolderLabel } from '@shared/types'
+import type { EmailAttachment, EmailStack, FolderLabel } from '@shared/types'
 
 export interface FlyOutTarget {
   stackId: string
@@ -60,6 +63,30 @@ function getInitials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
 
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  const kb = bytes / 1024
+  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(kb >= 10 ? 0 : 1)} KB`
+  const mb = kb / 1024
+  if (mb < 1024) return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`
+  return `${(mb / 1024).toFixed(2)} GB`
+}
+
+function AttachmentIcon({ mimeType, filename }: { mimeType: string; filename: string }) {
+  const lower = `${mimeType} ${filename}`.toLowerCase()
+  if (lower.includes('image/') || /\.(png|jpe?g|gif|webp|heic|svg)\b/.test(lower)) {
+    return <ImageIcon className="h-3 w-3 shrink-0" />
+  }
+  if (lower.includes('zip') || lower.includes('archive') || /\.(zip|rar|7z|tar|gz)\b/.test(lower)) {
+    return <FileArchive className="h-3 w-3 shrink-0" />
+  }
+  if (lower.includes('pdf') || /\.(pdf|docx?|xlsx?|pptx?|txt|csv)\b/.test(lower)) {
+    return <FileText className="h-3 w-3 shrink-0" />
+  }
+  return <Paperclip className="h-3 w-3 shrink-0" />
+}
+
 export function CardStack({
   stack,
   activeIndex,
@@ -82,6 +109,7 @@ export function CardStack({
   const [bodyText, setBodyText] = useState<string | null>(null)
   const [loadingBody, setLoadingBody] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
+  const [hydratedAttachments, setHydratedAttachments] = useState<Record<string, EmailAttachment[]>>({})
 
   const cardRef = useRef<HTMLDivElement | null>(null)
   const x = useMotionValue(0)
@@ -94,11 +122,62 @@ export function CardStack({
     setBodyText(currentEmail?.bodyPreview || null)
   }, [currentEmail?.id, currentEmail?.bodyPreview])
 
+  // Lazily hydrate attachment metadata for emails cached prior to attachment support
+  useEffect(() => {
+    if (!currentEmail) return
+    if (currentEmail.attachments !== undefined) return
+    if (hydratedAttachments[currentEmail.id] !== undefined) return
+
+    let cancelled = false
+    window.postal
+      .fetchEmailAttachments(currentEmail.id)
+      .then((list) => {
+        if (!cancelled) {
+          setHydratedAttachments((prev) => ({ ...prev, [currentEmail.id]: list }))
+        }
+      })
+      .catch(() => {
+        // Ignore transient network failures; card still renders cleanly
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [currentEmail, hydratedAttachments])
+
   useEffect(() => {
     setShowInspector(false)
     x.set(0)
     y.set(0)
   }, [stack.id, x, y])
+
+  const getEmailAttachments = (email: EmailStack['emails'][number]): EmailAttachment[] => {
+    if (email.attachments !== undefined) return email.attachments
+    return hydratedAttachments[email.id] ?? []
+  }
+
+  const currentAttachments = currentEmail ? getEmailAttachments(currentEmail) : []
+  const currentAttachmentsTotalBytes = currentAttachments.reduce((acc, a) => acc + a.sizeBytes, 0)
+
+  const stackAttachmentSummary = useMemo(() => {
+    const emailIndicesWithAttachments: number[] = []
+    let totalFiles = 0
+    let totalBytes = 0
+    stack.emails.forEach((em, idx) => {
+      const list = em.attachments !== undefined ? em.attachments : hydratedAttachments[em.id] ?? []
+      if (list.length > 0 || em.hasAttachments) {
+        emailIndicesWithAttachments.push(idx)
+        totalFiles += list.length || 1
+        totalBytes += list.reduce((acc, a) => acc + a.sizeBytes, 0)
+      }
+    })
+    return {
+      emailIndices: emailIndicesWithAttachments,
+      emailCount: emailIndicesWithAttachments.length,
+      totalFiles,
+      totalBytes
+    }
+  }, [stack.emails, hydratedAttachments])
 
   const labelLookup = useMemo(() => {
     const map = new Map<string, FolderLabel>()
@@ -222,7 +301,7 @@ export function CardStack({
           {/* Stack Header Ribbon (when stack has 2+ emails) */}
           {isMulti && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-3xl border-b border-stone-900/7 bg-stone-50/90 px-5 py-2.5 dark:border-white/8 dark:bg-zinc-900/60">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D95D39]/12 px-2.5 py-0.5 text-xs font-semibold text-[#C24A27] dark:bg-[#D95D39]/20 dark:text-[#F28C6E]">
                   <Layers className="h-3.5 w-3.5" />
                   {stack.emails.length} similar emails
@@ -230,6 +309,30 @@ export function CardStack({
                 <span className="text-[11px] text-stone-400 dark:text-stone-500">
                   {formatShortDate(stack.oldestTimestamp)} – {formatShortDate(stack.newestTimestamp)}
                 </span>
+                {stackAttachmentSummary.emailCount > 0 && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => {
+                      const nextIdx =
+                        stackAttachmentSummary.emailIndices.find((i) => i > safeIndex) ??
+                        stackAttachmentSummary.emailIndices[0]
+                      if (nextIdx !== undefined) onChangeIndex(nextIdx)
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-100/90 px-2 py-0.5 text-[11px] font-medium text-amber-900 transition hover:bg-amber-200/80 dark:bg-amber-950/65 dark:text-amber-300 dark:hover:bg-amber-900/60"
+                    title="Jump to email in this stack with attachments"
+                  >
+                    <Paperclip className="h-3 w-3" />
+                    {stackAttachmentSummary.emailCount === stack.emails.length
+                      ? `${stackAttachmentSummary.totalFiles} files`
+                      : `${stackAttachmentSummary.emailCount} with files`}
+                    {stackAttachmentSummary.totalBytes > 0 && (
+                      <span className="opacity-75">
+                        · {formatFileSize(stackAttachmentSummary.totalBytes)}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
 
               {/* Stack thumbing & outlier ejection controls */}
@@ -307,13 +410,27 @@ export function CardStack({
                         title="Unread"
                       />
                     )}
-                    {currentEmail.hasAttachments && (
+                    {(currentAttachments.length > 0 || currentEmail.hasAttachments) && (
                       <span
-                        className="inline-flex items-center gap-0.5 rounded-md bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-stone-500 dark:bg-zinc-800 dark:text-stone-400"
-                        title="Has attachment"
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-100/90 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-950/65 dark:text-amber-300"
+                        title={
+                          currentAttachments.length > 0
+                            ? currentAttachments
+                                .map((a) => `${a.filename} (${formatFileSize(a.sizeBytes)})`)
+                                .join('\n')
+                            : 'Has attachments'
+                        }
                       >
                         <Paperclip className="h-2.5 w-2.5" />
-                        Attachment
+                        {currentAttachments.length > 0
+                          ? `${currentAttachments.length} ${
+                              currentAttachments.length === 1 ? 'attachment' : 'attachments'
+                            }${
+                              currentAttachmentsTotalBytes > 0
+                                ? ` · ${formatFileSize(currentAttachmentsTotalBytes)}`
+                                : ''
+                            }`
+                          : 'Attachment'}
                       </span>
                     )}
                   </div>
@@ -379,6 +496,34 @@ export function CardStack({
                 <p className="line-clamp-4 text-[14px] leading-relaxed text-stone-600 dark:text-stone-300">
                   {currentEmail.snippet}
                 </p>
+              )}
+
+              {/* Compact attachment file chips (filename + size) */}
+              {currentAttachments.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  {currentAttachments.slice(0, 3).map((att, idx) => (
+                    <span
+                      key={`${att.filename}-${idx}`}
+                      className="inline-flex max-w-[260px] items-center gap-1.5 rounded-xl border border-stone-900/10 bg-stone-50/90 px-2.5 py-1 text-[11px] text-stone-700 dark:border-white/10 dark:bg-zinc-800/80 dark:text-stone-200"
+                      title={`${att.filename} (${formatFileSize(att.sizeBytes)})`}
+                    >
+                      <span className="text-amber-600 dark:text-amber-400">
+                        <AttachmentIcon mimeType={att.mimeType} filename={att.filename} />
+                      </span>
+                      <span className="truncate font-medium">{att.filename}</span>
+                      {att.sizeBytes > 0 && (
+                        <span className="shrink-0 font-mono text-[10px] text-stone-400 dark:text-stone-400">
+                          {formatFileSize(att.sizeBytes)}
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                  {currentAttachments.length > 3 && (
+                    <span className="rounded-xl bg-stone-100 px-2 py-1 text-[11px] font-medium text-stone-500 dark:bg-zinc-800 dark:text-stone-400">
+                      +{currentAttachments.length - 3} more
+                    </span>
+                  )}
+                </div>
               )}
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
@@ -450,6 +595,8 @@ export function CardStack({
           <div className="mt-1 space-y-0.5">
             {stack.emails.map((item, idx) => {
               const isSelected = idx === safeIndex
+              const itemAttachments = getEmailAttachments(item)
+              const itemAttBytes = itemAttachments.reduce((acc, a) => acc + a.sizeBytes, 0)
               return (
                 <div
                   key={item.id}
@@ -465,8 +612,21 @@ export function CardStack({
                       {idx + 1}
                     </span>
                     <span className="truncate font-medium">{item.subject}</span>
-                    {item.hasAttachments && (
-                      <Paperclip className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
+                    {(itemAttachments.length > 0 || item.hasAttachments) && (
+                      <span
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/65 dark:text-amber-300"
+                        title={
+                          itemAttachments.length > 0
+                            ? itemAttachments
+                                .map((a) => `${a.filename} (${formatFileSize(a.sizeBytes)})`)
+                                .join(', ')
+                            : 'Has attachment'
+                        }
+                      >
+                        <Paperclip className="h-2.5 w-2.5" />
+                        {itemAttachments.length > 0 ? itemAttachments.length : ''}
+                        {itemAttBytes > 0 ? ` · ${formatFileSize(itemAttBytes)}` : ''}
+                      </span>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">

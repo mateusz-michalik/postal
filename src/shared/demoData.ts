@@ -1,5 +1,5 @@
 import { computeClusterKey } from './clustering'
-import type { EmailMessage, FolderLabel } from './types'
+import type { EmailAttachment, EmailMessage, FolderLabel } from './types'
 
 export const FOLDER_COLOR_PALETTE = [
   '#D95D39', // Terracotta
@@ -51,9 +51,11 @@ export function createDemoEmails(): EmailMessage[] {
     extraLabels?: string[]
     isUnread?: boolean
     hasAttachments?: boolean
+    attachments?: EmailAttachment[]
   }) => {
     const ts = now - Math.round(params.daysAgo * dayMs)
     const id = `demo_${String(seq++).padStart(4, '0')}`
+    const attachments = params.attachments ?? []
     const email: EmailMessage = {
       id,
       threadId: `thread_${id}`,
@@ -66,7 +68,8 @@ export function createDemoEmails(): EmailMessage[] {
       timestamp: ts,
       labelIds: ['INBOX', ...(params.isUnread ? ['UNREAD'] : []), ...(params.extraLabels || [])],
       isUnread: Boolean(params.isUnread),
-      hasAttachments: Boolean(params.hasAttachments)
+      hasAttachments: Boolean(params.hasAttachments || attachments.length > 0),
+      attachments
     }
     email.clusterKey = computeClusterKey(email)
     emails.push(email)
@@ -124,6 +127,10 @@ export function createDemoEmails(): EmailMessage[] {
     bodyPreview: `Hello,\n\nYour package containing Sony WH-1000XM5 Headphones ($549.00) is on the way.\n\nAttached: Tax Invoice & 3-Year Extended Warranty Certificate (Serial #SN-992814).\nKeep this email for insurance or warranty claims.`,
     daysAgo: 23,
     hasAttachments: true,
+    attachments: [
+      { filename: 'Sony_WH1000XM5_TaxInvoice.pdf', mimeType: 'application/pdf', sizeBytes: 291_400 },
+      { filename: 'Extended_Warranty_3Yr.pdf', mimeType: 'application/pdf', sizeBytes: 1_482_100 }
+    ],
     isUnread: true
   })
 
@@ -141,6 +148,13 @@ export function createDemoEmails(): EmailMessage[] {
       snippet: `Your Smart Access & NetBank Saver e-statement for ${month} (Account ending in 4821) is now available to view in NetBank.`,
       daysAgo: 5 + idx * 30,
       hasAttachments: true,
+      attachments: [
+        {
+          filename: `CommBank_Statement_${month.replace(/\s+/g, '_')}.pdf`,
+          mimeType: 'application/pdf',
+          sizeBytes: 380_000 + idx * 14_500
+        }
+      ],
       extraLabels: idx < 3 ? ['lbl_tax'] : []
     })
   })
@@ -155,6 +169,9 @@ export function createDemoEmails(): EmailMessage[] {
       snippet: `Hi there, your latest electricity bill for 42 Acacia Ave is ready. Total amount due: $${amount}. Direct debit is scheduled automatically.`,
       daysAgo: 7 + i * 31,
       hasAttachments: true,
+      attachments: [
+        { filename: `Origin_Electricity_Bill_${2026 - Math.floor(i / 12)}.pdf`, mimeType: 'application/pdf', sizeBytes: 196_000 + i * 6_200 }
+      ],
       isUnread: i === 0
     })
   }
@@ -220,7 +237,10 @@ export function createDemoEmails(): EmailMessage[] {
       subject: `Invoice #ABB-2026-${9900 - i * 12} for your NBN 100/20 service`,
       snippet: `Your monthly invoice of $89.00 AUD has been paid via AutoPay. No further action required.`,
       daysAgo: 11 + i * 30,
-      hasAttachments: true
+      hasAttachments: true,
+      attachments: [
+        { filename: `ABB-2026-${9900 - i * 12}.pdf`, mimeType: 'application/pdf', sizeBytes: 142_500 }
+      ]
     })
   }
 
@@ -274,7 +294,11 @@ export function createDemoEmails(): EmailMessage[] {
       subject: `Booking confirmation #QF${8821 + idx * 31} - Flight to ${city}`,
       snippet: `Thank you for flying with Qantas. Your e-ticket itinerary and baggage allowance for ${city} are attached.`,
       daysAgo: 18 + idx * 55,
-      hasAttachments: true
+      hasAttachments: true,
+      attachments: [
+        { filename: `Qantas_eTicket_QF${8821 + idx * 31}.pdf`, mimeType: 'application/pdf', sizeBytes: 356_200 },
+        { filename: 'Baggage_Guide.pdf', mimeType: 'application/pdf', sizeBytes: 1_120_000 }
+      ]
     })
   })
 
@@ -294,7 +318,11 @@ export function createDemoEmails(): EmailMessage[] {
     subject: '60,000km Logbook Service Invoice & Safety Check',
     snippet: 'Thanks for bringing your Subaru Outback in today. Please find your itemised invoice ($485.00) attached.',
     daysAgo: 14,
-    hasAttachments: true
+    hasAttachments: true,
+    attachments: [
+      { filename: 'Logbook_Service_Invoice_60k.pdf', mimeType: 'application/pdf', sizeBytes: 534_800 },
+      { filename: 'Safety_Inspection_Photos.zip', mimeType: 'application/zip', sizeBytes: 6_740_000 }
+    ]
   })
 
   add({

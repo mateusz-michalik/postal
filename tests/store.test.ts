@@ -3,6 +3,7 @@ import os from 'os'
 import path from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createDemoEmails, createDemoFolders } from '@shared/demoData'
+import { extractAttachments } from '../src/main/gmail/client'
 import { LocalStore } from '../src/main/store'
 
 const tmpDirs: string[] = []
@@ -58,5 +59,46 @@ describe('LocalStore (SQLite)', () => {
     store2.completeMutation(pending[0].id)
     expect(store2.countPendingMutations()).toBe(0)
     store2.close()
+  })
+
+  it('persists attachment metadata and extracts nested Gmail MIME attachments', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'postal-att-'))
+    tmpDirs.push(dir)
+
+    const extracted = extractAttachments({
+      mimeType: 'multipart/mixed',
+      parts: [
+        { mimeType: 'text/plain', filename: '', body: { size: 120 } },
+        {
+          mimeType: 'multipart/related',
+          parts: [
+            { mimeType: 'application/pdf', filename: 'Invoice_2026.pdf', body: { size: 245_000 } },
+            { mimeType: 'image/jpeg', filename: 'receipt.jpg', body: { size: 1_520_000 } }
+          ]
+        }
+      ]
+    })
+
+    expect(extracted).toEqual([
+      { filename: 'Invoice_2026.pdf', mimeType: 'application/pdf', sizeBytes: 245_000 },
+      { filename: 'receipt.jpg', mimeType: 'image/jpeg', sizeBytes: 1_520_000 }
+    ])
+
+    const store = new LocalStore(dir)
+    await store.init()
+
+    const demoEmail = createDemoEmails().find((e) => e.subject.includes('Sony WH-1000XM5'))!
+    store.upsertEmails([demoEmail])
+    store.flushSync()
+    store.close()
+
+    const reopened = new LocalStore(dir)
+    await reopened.init()
+    const reloaded = reopened.getEmailsByIds([demoEmail.id])[0]
+    expect(reloaded.hasAttachments).toBe(true)
+    expect(reloaded.attachments?.length).toBe(2)
+    expect(reloaded.attachments?.[0].filename).toBe('Sony_WH1000XM5_TaxInvoice.pdf')
+    expect(reloaded.attachments?.[1].sizeBytes).toBe(1_482_100)
+    reopened.close()
   })
 })

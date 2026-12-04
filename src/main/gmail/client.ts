@@ -1,6 +1,6 @@
 import { computeClusterKey } from '@shared/clustering'
 import { FOLDER_COLOR_PALETTE } from '@shared/demoData'
-import type { EmailMessage, FolderLabel } from '@shared/types'
+import type { EmailAttachment, EmailMessage, FolderLabel } from '@shared/types'
 import type { GmailAuthManager } from './auth'
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me'
@@ -78,13 +78,31 @@ function extractReadableBody(payload?: GmailPayloadPart): string {
   return ''
 }
 
-function payloadHasAttachment(payload?: GmailPayloadPart): boolean {
-  if (!payload) return false
-  if (payload.filename && payload.filename.length > 0) return true
-  if (payload.parts) {
-    return payload.parts.some((p) => payloadHasAttachment(p))
+const ATTACHMENT_PART_FIELDS =
+  'filename,mimeType,body(size,attachmentId),parts(filename,mimeType,body(size,attachmentId),parts(filename,mimeType,body(size,attachmentId),parts(filename,mimeType,body(size,attachmentId))))'
+
+const METADATA_WITH_ATTACHMENTS_FIELDS = `id,threadId,labelIds,snippet,internalDate,payload(headers(name,value),${ATTACHMENT_PART_FIELDS})`
+
+export function extractAttachments(payload?: GmailPayloadPart): EmailAttachment[] {
+  const out: EmailAttachment[] = []
+  const walk = (part?: GmailPayloadPart) => {
+    if (!part) return
+    const filename = (part.filename || '').trim()
+    if (filename.length > 0) {
+      out.push({
+        filename,
+        mimeType: part.mimeType || 'application/octet-stream',
+        sizeBytes: Math.max(0, Number(part.body?.size || 0))
+      })
+    }
+    if (part.parts) {
+      for (const child of part.parts) {
+        walk(child)
+      }
+    }
   }
-  return false
+  walk(payload)
+  return out
 }
 
 export class GmailClient {
@@ -199,10 +217,10 @@ export class GmailClient {
 
   async fetchMessageMetadata(id: string): Promise<EmailMessage | null> {
     try {
-      const params = new URLSearchParams({ format: 'metadata' })
-      params.append('metadataHeaders', 'From')
-      params.append('metadataHeaders', 'Subject')
-      params.append('metadataHeaders', 'Date')
+      const params = new URLSearchParams({
+        format: 'full',
+        fields: METADATA_WITH_ATTACHMENTS_FIELDS
+      })
 
       const msg = await this.request<{
         id: string
@@ -221,6 +239,7 @@ export class GmailClient {
       const subject = getHeader('Subject') || '(no subject)'
       const timestamp = msg.internalDate ? Number(msg.internalDate) : Date.now()
       const labelIds = msg.labelIds || ['INBOX']
+      const attachments = extractAttachments(msg.payload)
 
       const email: EmailMessage = {
         id: msg.id,
@@ -233,13 +252,25 @@ export class GmailClient {
         timestamp,
         labelIds,
         isUnread: labelIds.includes('UNREAD'),
-        hasAttachments: payloadHasAttachment(msg.payload)
+        hasAttachments: attachments.length > 0,
+        attachments
       }
       email.clusterKey = computeClusterKey(email)
       return email
     } catch {
       return null
     }
+  }
+
+  async fetchMessageAttachments(id: string): Promise<EmailAttachment[]> {
+    const params = new URLSearchParams({
+      format: 'full',
+      fields: `payload(${ATTACHMENT_PART_FIELDS})`
+    })
+    const msg = await this.request<{ payload?: GmailPayloadPart }>(
+      `/messages/${encodeURIComponent(id)}?${params.toString()}`
+    )
+    return extractAttachments(msg.payload)
   }
 
   async fetchMessageBody(id: string): Promise<string> {

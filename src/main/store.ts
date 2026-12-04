@@ -3,7 +3,7 @@ import path from 'path'
 import initSqlJs, { type Database } from 'sql.js'
 import { computeClusterKey } from '@shared/clustering'
 import { FOLDER_COLOR_PALETTE } from '@shared/demoData'
-import type { EmailMessage, FolderLabel } from '@shared/types'
+import type { EmailAttachment, EmailMessage, FolderLabel } from '@shared/types'
 
 export interface PendingMutation {
   id: number
@@ -60,6 +60,7 @@ export class LocalStore {
         label_ids TEXT NOT NULL,
         is_unread INTEGER NOT NULL DEFAULT 0,
         has_attachments INTEGER NOT NULL DEFAULT 0,
+        attachments TEXT,
         cluster_key TEXT NOT NULL
       );
 
@@ -91,6 +92,13 @@ export class LocalStore {
         value TEXT NOT NULL
       );
     `)
+
+    // Idempotent schema migration for existing caches created prior to attachment metadata
+    try {
+      this.db.run('ALTER TABLE emails ADD COLUMN attachments TEXT')
+    } catch {
+      // Column already exists
+    }
   }
 
   private scheduleFlush(): void {
@@ -163,8 +171,8 @@ export class LocalStore {
       const stmt = this.db.prepare(`
         INSERT OR REPLACE INTO emails (
           id, thread_id, from_name, from_email, subject, snippet, body_preview,
-          date_iso, timestamp, label_ids, is_unread, has_attachments, cluster_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          date_iso, timestamp, label_ids, is_unread, has_attachments, attachments, cluster_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       for (const m of messages) {
         const clusterKey = m.clusterKey || computeClusterKey(m)
@@ -181,6 +189,7 @@ export class LocalStore {
           JSON.stringify(m.labelIds),
           m.isUnread ? 1 : 0,
           m.hasAttachments ? 1 : 0,
+          m.attachments !== undefined ? JSON.stringify(m.attachments) : null,
           clusterKey
         ])
       }
@@ -193,6 +202,33 @@ export class LocalStore {
     this.scheduleFlush()
   }
 
+  private rowToEmail(row: Record<string, unknown>, parsedLabelIds?: string[]): EmailMessage {
+    let attachments: EmailAttachment[] | undefined
+    if (typeof row.attachments === 'string' && row.attachments.length > 0) {
+      try {
+        attachments = JSON.parse(row.attachments) as EmailAttachment[]
+      } catch {
+        attachments = undefined
+      }
+    }
+    return {
+      id: String(row.id),
+      threadId: String(row.thread_id),
+      fromName: String(row.from_name),
+      fromEmail: String(row.from_email),
+      subject: String(row.subject),
+      snippet: String(row.snippet),
+      bodyPreview: row.body_preview ? String(row.body_preview) : undefined,
+      dateIso: String(row.date_iso),
+      timestamp: Number(row.timestamp),
+      labelIds: parsedLabelIds ?? JSON.parse(String(row.label_ids)),
+      isUnread: Number(row.is_unread) === 1,
+      hasAttachments: Number(row.has_attachments) === 1,
+      attachments,
+      clusterKey: String(row.cluster_key)
+    }
+  }
+
   getAllInboxEmails(): EmailMessage[] {
     const result: EmailMessage[] = []
     const stmt = this.db.prepare('SELECT * FROM emails ORDER BY timestamp DESC')
@@ -201,21 +237,7 @@ export class LocalStore {
         const row = stmt.getAsObject()
         const labelIds: string[] = JSON.parse(String(row.label_ids))
         if (!labelIds.includes('INBOX')) continue
-        result.push({
-          id: String(row.id),
-          threadId: String(row.thread_id),
-          fromName: String(row.from_name),
-          fromEmail: String(row.from_email),
-          subject: String(row.subject),
-          snippet: String(row.snippet),
-          bodyPreview: row.body_preview ? String(row.body_preview) : undefined,
-          dateIso: String(row.date_iso),
-          timestamp: Number(row.timestamp),
-          labelIds,
-          isUnread: Number(row.is_unread) === 1,
-          hasAttachments: Number(row.has_attachments) === 1,
-          clusterKey: String(row.cluster_key)
-        })
+        result.push(this.rowToEmail(row, labelIds))
       }
     } finally {
       stmt.free()
@@ -232,21 +254,7 @@ export class LocalStore {
     try {
       while (stmt.step()) {
         const row = stmt.getAsObject()
-        out.push({
-          id: String(row.id),
-          threadId: String(row.thread_id),
-          fromName: String(row.from_name),
-          fromEmail: String(row.from_email),
-          subject: String(row.subject),
-          snippet: String(row.snippet),
-          bodyPreview: row.body_preview ? String(row.body_preview) : undefined,
-          dateIso: String(row.date_iso),
-          timestamp: Number(row.timestamp),
-          labelIds: JSON.parse(String(row.label_ids)),
-          isUnread: Number(row.is_unread) === 1,
-          hasAttachments: Number(row.has_attachments) === 1,
-          clusterKey: String(row.cluster_key)
-        })
+        out.push(this.rowToEmail(row))
       }
     } finally {
       stmt.free()
@@ -275,6 +283,15 @@ export class LocalStore {
 
   updateEmailBody(emailId: string, bodyPreview: string): void {
     this.db.run('UPDATE emails SET body_preview = ? WHERE id = ?', [bodyPreview, emailId])
+    this.scheduleFlush()
+  }
+
+  updateEmailAttachments(emailId: string, attachments: EmailAttachment[]): void {
+    this.db.run('UPDATE emails SET has_attachments = ?, attachments = ? WHERE id = ?', [
+      attachments.length > 0 ? 1 : 0,
+      JSON.stringify(attachments),
+      emailId
+    ])
     this.scheduleFlush()
   }
 
