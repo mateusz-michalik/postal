@@ -80,14 +80,21 @@ Because Postal is 100% local and open-source with **no central server**, you con
 
 1. Go to [Google Cloud Console](https://console.cloud.google.com/) and create a new project (e.g. `Postal Mail`).
 2. Navigate to **APIs & Services → Library**, search for **Gmail API**, and click **Enable**.
-3. Go to **APIs & Services → OAuth consent screen**:
-   - Choose **External** (or Internal for Workspace), enter an app name (`Postal`), and your email.
-   - Under **Scopes**, add `https://www.googleapis.com/auth/gmail.modify`.
-   - Under **Test users**, add your own Gmail address (leaving the app in *Testing* mode avoids Google's paid verification process and works indefinitely for your account).
-4. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
-   - Application type: **Desktop app**.
-   - Click **Create** and **Download JSON** (`credentials.json`).
-5. In Postal, click **Connect Gmail** → **Import credentials.json** → **Sign in with Google**.
+3. Navigate to **APIs & Services → OAuth consent screen** (this opens **Google Auth Platform → Overview**):
+   - Click **Get started**.
+   - **App Information**: App name `Postal`, User support email = your Gmail → **Next**.
+   - **Audience**: Select **External** (or *Internal* if on Google Workspace) → **Next**.
+   - **Contact Information**: Enter your email → **Next** → agree to the policy → **Create**.
+4. In the **Google Auth Platform** left sidebar, click **Audience**:
+   - Keep Publishing status in **Testing** mode (no paid verification required).
+   - Under **Test users**, click **+ Add users**, add your Gmail address, and click **Save**.
+5. In the left sidebar, click **Data Access**:
+   - Click **Add or remove scopes**, add `https://www.googleapis.com/auth/gmail.modify`, click **Update**, then **Save**.
+6. In the left sidebar, click **Clients → + Create client**:
+   - Application type: **Desktop app** (e.g. `Postal Desktop`).
+   - Click **Create**, then click **Download JSON** (`client_secret_....json`).
+7. In Postal, click **Connect Gmail** → **Import credentials.json** (select the downloaded JSON file) → **Sign in with Google**.
+   - When Google shows *"Google hasn't verified this app"* (normal for your own personal OAuth app), click **Continue**.
 
 Postal encrypts your credentials and refresh token using your OS Keychain (`Electron safeStorage`), caches Inbox metadata locally in SQLite so sorting 27,000+ emails is instant, and syncs all moves/trash actions back to Gmail in batches.
 
