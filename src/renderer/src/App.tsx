@@ -241,39 +241,36 @@ export function App() {
     [hotkeyAssignments, persistHotkeys, snapshot?.folders, showToast]
   )
 
-  // Split folders evenly into Left & Right edge rails, floating hotkeyed (1–9) folders to the top
+  // Keep ALL numbered (1–9) folders together in order at the top of the Left rail;
+  // fill the Right rail first with unnumbered folders, then balance any overflow below on Left.
   const { leftFolders, rightFolders, orderedFolders } = useMemo(() => {
     const folders = snapshot?.folders || []
-    const left: FolderLabel[] = []
+
+    const pinned: FolderLabel[] = []
+    const unpinned: FolderLabel[] = []
+
+    for (const f of folders) {
+      if (folderToHotkey.has(f.id)) pinned.push(f)
+      else unpinned.push(f)
+    }
+
+    pinned.sort((a, b) => (folderToHotkey.get(a.id) ?? 99) - (folderToHotkey.get(b.id) ?? 99))
+    unpinned.sort((a, b) => a.name.localeCompare(b.name))
+
+    const left: FolderLabel[] = [...pinned]
     const right: FolderLabel[] = []
 
-    folders.forEach((f, idx) => {
-      const side = f.side || (idx % 2 === 0 ? 'left' : 'right')
-      if (side === 'left') left.push(f)
+    // Fill Right up to pinned.length first so rails stay balanced, then split remaining unpinned evenly
+    const rightBaseCount = Math.min(unpinned.length, Math.max(pinned.length, Math.ceil(unpinned.length / 2)))
+    right.push(...unpinned.slice(0, rightBaseCount))
+
+    const overflow = unpinned.slice(rightBaseCount)
+    overflow.forEach((f, idx) => {
+      if (idx % 2 === 0) left.push(f)
       else right.push(f)
     })
 
-    // Rebalance if one side is completely empty while the other has > 2
-    if (left.length === 0 && right.length > 2) {
-      const half = Math.ceil(right.length / 2)
-      left.push(...right.splice(0, half))
-    } else if (right.length === 0 && left.length > 2) {
-      const half = Math.floor(left.length / 2)
-      right.push(...left.splice(half))
-    }
-
-    const sortRail = (list: FolderLabel[]) =>
-      [...list].sort((a, b) => {
-        const ka = folderToHotkey.get(a.id) ?? 99
-        const kb = folderToHotkey.get(b.id) ?? 99
-        if (ka !== kb) return ka - kb
-        return a.name.localeCompare(b.name)
-      })
-
-    const sortedLeft = sortRail(left)
-    const sortedRight = sortRail(right)
-    const ordered = [...sortedLeft, ...sortedRight]
-
+    const ordered = [...left, ...right]
     const attachHotkey = (list: FolderLabel[]) =>
       list.map((folder) => ({
         folder,
@@ -281,8 +278,8 @@ export function App() {
       }))
 
     return {
-      leftFolders: attachHotkey(sortedLeft),
-      rightFolders: attachHotkey(sortedRight),
+      leftFolders: attachHotkey(left),
+      rightFolders: attachHotkey(right),
       orderedFolders: ordered
     }
   }, [snapshot?.folders, folderToHotkey])

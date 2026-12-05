@@ -88,6 +88,10 @@ export function FolderRail({
   ])
 
   const folderNameById = new Map(allFolders.map((f) => [f.id, f.name]))
+  const hasHotkeysInRail = folders.some((f) => f.hotkeyNumber !== undefined)
+  const firstUnpinnedIdx = hasHotkeysInRail
+    ? folders.findIndex((f) => f.hotkeyNumber === undefined)
+    : -1
 
   return (
     <aside
@@ -98,17 +102,26 @@ export function FolderRail({
       <div
         className={`mb-0.5 flex w-full items-center justify-between px-1.5 text-[10px] font-semibold tracking-widest text-stone-400 uppercase dark:text-stone-500`}
       >
-        <span>{side === 'left' ? 'Folders' : 'More Folders'}</span>
+        <span>
+          {side === 'left' ? (hasHotkeysInRail ? 'Hotkeys 1–9' : 'Folders') : 'More Folders'}
+        </span>
         <span className="font-normal normal-case tracking-normal opacity-75">Click # to bind</span>
       </div>
 
-      {folders.map(({ folder, hotkeyNumber }) => {
+      {folders.map(({ folder, hotkeyNumber }, idx) => {
         const isHovered = hoveredTargetId === folder.id
         const isPulsed = pulsedTargetId === folder.id
         const isEditingHotkey = editingHotkeyFolderId === folder.id
+        const showOverflowDivider = idx === firstUnpinnedIdx && idx > 0
 
         return (
           <div key={folder.id} className="relative w-full">
+            {showOverflowDivider && (
+              <div className="mb-2.5 mt-1 flex items-center gap-2 px-1.5 text-[10px] font-semibold tracking-widest text-stone-400 uppercase dark:text-stone-500">
+                <span>Other Folders</span>
+                <span className="h-px flex-1 bg-stone-900/10 dark:bg-white/10" />
+              </div>
+            )}
             <motion.div
               ref={(el) => registerDropTarget(folder.id, el)}
               role="button"
