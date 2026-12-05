@@ -7,7 +7,7 @@ interface ShortcutsModalProps {
 
 const KEY_ROWS: Array<[string, string]> = [
   ['Space / M', 'Toggle always-listening offline Whisper'],
-  ['1 – 9', 'Move current card/stack directly to folder #1–9'],
+  ['1 – 9', 'Move stack to bound folder (click folder # badge or right-click to bind)'],
   ['/ or K', 'Quick folder picker (type to filter)'],
   ['← / →', 'Thumb through emails inside the current stack'],
   ['E', 'Pull out current email as a standalone outlier'],

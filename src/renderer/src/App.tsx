@@ -6,6 +6,14 @@ import {
   countEmailsFromSender,
   normalizeSenderKey
 } from '@shared/clustering'
+import {
+  assignFolderHotkey,
+  clearFolderHotkey,
+  getFolderToHotkeyMap,
+  resolveHotkeyAssignments,
+  type HotkeyAssignments,
+  type HotkeySlot
+} from '@shared/hotkeys'
 import type {
   AppMode,
   AppSnapshot,
@@ -57,6 +65,10 @@ export function App() {
   const [pulsedTargetId, setPulsedTargetId] = useState<string | null>(null)
   const [flyingOut, setFlyingOut] = useState<FlyOutTarget | null>(null)
   const [isDraggingCard, setIsDraggingCard] = useState(false)
+
+  // Custom 1–9 folder hotkey state (persisted per mode/account in localStorage)
+  const [customHotkeys, setCustomHotkeys] = useState<HotkeyAssignments | null>(null)
+  const [editingHotkeyFolderId, setEditingHotkeyFolderId] = useState<string | null>(null)
 
   // Modals & toasts
   const [newFolderOpen, setNewFolderOpen] = useState(false)
@@ -155,7 +167,81 @@ export function App() {
     return countEmailsFromSender(snapshot.emails, currentStack.fromEmail, standaloneIds)
   }, [snapshot, currentStack, standaloneIds])
 
-  // Split folders evenly into Left & Right edge rails with hotkeys 1-9
+  const hotkeyStorageKey = snapshot
+    ? `postal_folder_hotkeys:${snapshot.mode}:${snapshot.syncStatus.accountEmail || 'default'}`
+    : null
+
+  // Load saved custom 1–9 folder hotkeys whenever mode or Gmail account changes
+  useEffect(() => {
+    if (!hotkeyStorageKey) return
+    setEditingHotkeyFolderId(null)
+    try {
+      const raw = window.localStorage.getItem(hotkeyStorageKey)
+      if (!raw) {
+        setCustomHotkeys(null)
+        return
+      }
+      const parsed = JSON.parse(raw) as Record<string, string>
+      const loaded: HotkeyAssignments = {}
+      for (const [k, v] of Object.entries(parsed)) {
+        const n = Number(k)
+        if (n >= 1 && n <= 9 && typeof v === 'string') {
+          loaded[n as HotkeySlot] = v
+        }
+      }
+      setCustomHotkeys(loaded)
+    } catch {
+      setCustomHotkeys(null)
+    }
+  }, [hotkeyStorageKey])
+
+  const hotkeyAssignments = useMemo(() => {
+    return resolveHotkeyAssignments(snapshot?.folders || [], customHotkeys)
+  }, [snapshot?.folders, customHotkeys])
+
+  const folderToHotkey = useMemo(
+    () => getFolderToHotkeyMap(hotkeyAssignments),
+    [hotkeyAssignments]
+  )
+
+  const persistHotkeys = useCallback(
+    (next: HotkeyAssignments) => {
+      setCustomHotkeys(next)
+      if (!hotkeyStorageKey) return
+      try {
+        window.localStorage.setItem(hotkeyStorageKey, JSON.stringify(next))
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [hotkeyStorageKey]
+  )
+
+  const handleAssignHotkey = useCallback(
+    (folderId: string, slot: HotkeySlot) => {
+      const next = assignFolderHotkey(hotkeyAssignments, folderId, slot)
+      persistHotkeys(next)
+      const folder = snapshot?.folders.find((f) => f.id === folderId)
+      if (folder) {
+        showToast(`Bound key ${slot} → ${folder.name}`, folder.color, false)
+      }
+    },
+    [hotkeyAssignments, persistHotkeys, snapshot?.folders, showToast]
+  )
+
+  const handleClearHotkey = useCallback(
+    (folderId: string) => {
+      const next = clearFolderHotkey(hotkeyAssignments, folderId)
+      persistHotkeys(next)
+      const folder = snapshot?.folders.find((f) => f.id === folderId)
+      if (folder) {
+        showToast(`Cleared hotkey for ${folder.name}`, '#A8A29E', false)
+      }
+    },
+    [hotkeyAssignments, persistHotkeys, snapshot?.folders, showToast]
+  )
+
+  // Split folders evenly into Left & Right edge rails, floating hotkeyed (1–9) folders to the top
   const { leftFolders, rightFolders, orderedFolders } = useMemo(() => {
     const folders = snapshot?.folders || []
     const left: FolderLabel[] = []
@@ -176,19 +262,30 @@ export function App() {
       right.push(...left.splice(half))
     }
 
-    const ordered = [...left, ...right]
-    const withHotkey = (list: FolderLabel[], offset: number) =>
-      list.map((folder, i) => ({
+    const sortRail = (list: FolderLabel[]) =>
+      [...list].sort((a, b) => {
+        const ka = folderToHotkey.get(a.id) ?? 99
+        const kb = folderToHotkey.get(b.id) ?? 99
+        if (ka !== kb) return ka - kb
+        return a.name.localeCompare(b.name)
+      })
+
+    const sortedLeft = sortRail(left)
+    const sortedRight = sortRail(right)
+    const ordered = [...sortedLeft, ...sortedRight]
+
+    const attachHotkey = (list: FolderLabel[]) =>
+      list.map((folder) => ({
         folder,
-        hotkeyNumber: offset + i < 9 ? offset + i + 1 : undefined
+        hotkeyNumber: folderToHotkey.get(folder.id)
       }))
 
     return {
-      leftFolders: withHotkey(left, 0),
-      rightFolders: withHotkey(right, left.length),
+      leftFolders: attachHotkey(sortedLeft),
+      rightFolders: attachHotkey(sortedRight),
       orderedFolders: ordered
     }
-  }, [snapshot?.folders])
+  }, [snapshot?.folders, folderToHotkey])
 
   const computeFlyVector = useCallback((targetId: string): { dx: number; dy: number } => {
     const stageEl = stageRef.current
@@ -557,7 +654,12 @@ export function App() {
     onCommand: handleVoiceCommand
   })
 
-  const anyModalOpen = newFolderOpen || gmailModalOpen || quickMoveOpen || shortcutsOpen
+  const anyModalOpen =
+    newFolderOpen ||
+    gmailModalOpen ||
+    quickMoveOpen ||
+    shortcutsOpen ||
+    editingHotkeyFolderId !== null
 
   useKeyboardShortcuts({
     disabled: anyModalOpen,
@@ -590,7 +692,10 @@ export function App() {
     },
     onOpenNewFolder: () => setNewFolderOpen(true),
     onMoveToFolderIndex: (index) => {
-      const folder = orderedFolders[index]
+      const slot = (index + 1) as HotkeySlot
+      const targetId = hotkeyAssignments[slot]
+      if (!targetId) return
+      const folder = orderedFolders.find((f) => f.id === targetId)
       if (folder) void executeMoveToFolder(folder)
     }
   })
@@ -660,10 +765,16 @@ export function App() {
         <FolderRail
           side="left"
           folders={leftFolders}
+          allFolders={orderedFolders}
+          hotkeyAssignments={hotkeyAssignments}
+          editingHotkeyFolderId={editingHotkeyFolderId}
           hoveredTargetId={hoveredTargetId}
           pulsedTargetId={pulsedTargetId}
           draggingCount={draggingCount}
           onSelectFolder={(f) => void executeMoveToFolder(f)}
+          onOpenHotkeyPicker={setEditingHotkeyFolderId}
+          onAssignHotkey={handleAssignHotkey}
+          onClearHotkey={handleClearHotkey}
           registerDropTarget={registerDropTarget}
         />
 
@@ -757,10 +868,16 @@ export function App() {
         <FolderRail
           side="right"
           folders={rightFolders}
+          allFolders={orderedFolders}
+          hotkeyAssignments={hotkeyAssignments}
+          editingHotkeyFolderId={editingHotkeyFolderId}
           hoveredTargetId={hoveredTargetId}
           pulsedTargetId={pulsedTargetId}
           draggingCount={draggingCount}
           onSelectFolder={(f) => void executeMoveToFolder(f)}
+          onOpenHotkeyPicker={setEditingHotkeyFolderId}
+          onAssignHotkey={handleAssignHotkey}
+          onClearHotkey={handleClearHotkey}
           onOpenNewFolder={() => setNewFolderOpen(true)}
           registerDropTarget={registerDropTarget}
         />
