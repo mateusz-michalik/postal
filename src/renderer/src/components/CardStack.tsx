@@ -594,7 +594,13 @@ export function CardStack({
                 {(canExpandSender || stack.isSenderExpanded) && (
                   <button
                     type="button"
-                    onClick={() => onToggleSenderExpand(stack.fromEmail)}
+                    onClick={() => {
+                      const targetSender =
+                        stack.isSenderExpanded && stack.clusterKey.startsWith('sender::')
+                          ? stack.clusterKey.slice('sender::'.length)
+                          : stack.fromEmail
+                      onToggleSenderExpand(targetSender)
+                    }}
                     className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
                       stack.isSenderExpanded
                         ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900'

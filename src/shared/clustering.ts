@@ -384,12 +384,16 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
 
   for (const [threadId, threadEmails] of byThread.entries()) {
     if (threadEmails.length > 1) {
-      // Multi-message Gmail thread: always keep all messages of the conversation unified
-      const uniqueSenders = new Set(threadEmails.map((m) => normalizeSenderKey(m.fromEmail)))
-      const singleSender = uniqueSenders.size === 1 ? Array.from(uniqueSenders)[0] : null
+      // Multi-message Gmail thread: always keep all messages of the conversation unified.
+      // If any participant in this thread is expanded via "Group all from sender",
+      // merge the entire thread into that sender's expanded bucket (preferring newest sender).
+      const orderedThread = [...threadEmails].sort((a, b) => b.timestamp - a.timestamp)
+      const matchedExpandedSender = orderedThread
+        .map((m) => normalizeSenderKey(m.fromEmail))
+        .find((sk) => expandedSenders.has(sk))
 
-      if (singleSender && expandedSenders.has(singleSender)) {
-        const key = `sender::${singleSender}`
+      if (matchedExpandedSender) {
+        const key = `sender::${matchedExpandedSender}`
         const existing = buckets.get(key)
         if (existing) {
           existing.emails.push(...threadEmails)

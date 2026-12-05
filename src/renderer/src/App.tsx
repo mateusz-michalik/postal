@@ -676,7 +676,11 @@ export function App() {
     onToggleSenderExpand: () => {
       if (!currentStack) return
       if (currentStack.isSenderExpanded || senderTotalCount > currentStack.emails.length) {
-        handleToggleSenderExpand(currentStack.fromEmail)
+        const targetSender =
+          currentStack.isSenderExpanded && currentStack.clusterKey.startsWith('sender::')
+            ? currentStack.clusterKey.slice('sender::'.length)
+            : currentStack.fromEmail
+        handleToggleSenderExpand(targetSender)
       }
     },
     onTrash: () => void executeTrash(),

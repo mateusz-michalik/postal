@@ -176,4 +176,36 @@ describe('buildEmailStacks', () => {
     const ebayOwnStack = afterPullOut.find((s) => s.fromEmail === 'ebay@reply1.ebay.com.au')
     expect(ebayOwnStack?.emails.length).toBe(5)
   })
+
+  it('merges multi-participant threads into the expanded sender stack when "Group all from sender" is toggled', () => {
+    const emails = createDemoEmails()
+    // Add another separate email from Alex Rivera (who is also in the 3-message multi-participant camping thread)
+    emails.push({
+      id: 'demo_alex_extra',
+      threadId: 'thread_alex_extra',
+      fromName: 'Alex Rivera',
+      fromEmail: 'alex.rivera@gmail.com',
+      subject: 'Coffee catchup next Friday?',
+      snippet: 'Free for a quick flat white near Fitzroy?',
+      dateIso: new Date().toISOString(),
+      timestamp: Date.now() - 86_400_000,
+      labelIds: ['INBOX'],
+      isUnread: true,
+      hasAttachments: false
+    })
+
+    const stacks = buildEmailStacks(emails, {
+      sortOrder: 'oldest',
+      expandedSenders: new Set(['alex.rivera@gmail.com'])
+    })
+
+    const alexExpanded = stacks.find((s) => s.id === 'sender::alex.rivera@gmail.com')
+    expect(alexExpanded).toBeDefined()
+    expect(alexExpanded?.isSenderExpanded).toBe(true)
+    // Should include all 3 messages of the multi-participant camping thread + the extra standalone email = 4
+    expect(alexExpanded?.emails.length).toBe(4)
+
+    // The camping thread should NOT remain orphaned as a separate thread stack
+    expect(stacks.find((s) => s.id === 'thread::thread_demo_camping')).toBeUndefined()
+  })
 })
