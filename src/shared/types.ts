@@ -107,6 +107,8 @@ export interface SyncStatus {
   state: 'idle' | 'syncing' | 'error'
   /** Current sync stage so the UI can distinguish checking IDs vs downloading new mail */
   phase?: 'idle' | 'listing' | 'downloading' | 'flushing'
+  /** True when running a fast historyId incremental check instead of full baseline sync */
+  isIncremental?: boolean
   /** Total inbox messages discovered during sync */
   totalInbox: number
   /** Messages downloaded into local cache so far */
@@ -115,6 +117,8 @@ export interface SyncStatus {
   newTotal?: number
   /** Number of new/uncached messages downloaded so far in the current sync pass */
   newFetched?: number
+  /** Live download throughput during bulk sync (emails/sec) */
+  emailsPerSec?: number
   /** Pending mutations waiting to push back to Gmail */
   pendingMutations: number
   lastSyncedAt?: number
@@ -182,7 +186,7 @@ export interface PostalBridge {
   importOAuthJson: () => Promise<{ ok: boolean; clientId?: string; error?: string }>
   connectGmail: () => Promise<{ ok: boolean; accountEmail?: string; error?: string }>
   disconnectGmail: () => Promise<AppSnapshot>
-  triggerSync: () => Promise<void>
+  triggerSync: (forceFull?: boolean) => Promise<void>
 
   // Offline Whisper voice engine
   getWhisperStatus: () => Promise<WhisperState>

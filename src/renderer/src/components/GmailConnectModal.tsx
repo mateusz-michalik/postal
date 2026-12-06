@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, FileJson, LogOut, ShieldCheck, X } from 'lucide-react'
+import { CheckCircle2, FileJson, LogOut, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import type { SyncStatus } from '@shared/types'
 import postalIcon from '../assets/postal-icon.png'
 
@@ -133,20 +133,40 @@ export function GmailConnectModal({
                   <div className="text-xs text-stone-500 dark:text-stone-400">
                     {syncStatus.syncedCount.toLocaleString()} inbox emails cached locally ·{' '}
                     {syncStatus.pendingMutations} pending Gmail updates
+                    {syncStatus.lastSyncedAt && (
+                      <span className="mt-0.5 block opacity-75">
+                        Last synced {new Date(syncStatus.lastSyncedAt).toLocaleString()}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await onDisconnect()
-                  onClose()
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:bg-zinc-900 dark:text-rose-400"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                Disconnect
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={syncStatus.state === 'syncing'}
+                  onClick={() => {
+                    void window.postal.triggerSync(true)
+                    onClose()
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-stone-900/12 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-100 disabled:opacity-40 dark:border-white/12 dark:bg-zinc-900 dark:text-stone-200 dark:hover:bg-zinc-800"
+                  title="Reconcile entire Gmail inbox list (still skips already-cached messages)"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Full re-sync
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onDisconnect()
+                    onClose()
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:bg-zinc-900 dark:text-rose-400"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Disconnect
+                </button>
+              </div>
             </div>
             {syncStatus.errorMessage && (
               <div className="rounded-2xl border border-rose-500/25 bg-rose-50/80 p-3.5 text-xs leading-relaxed break-words text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">

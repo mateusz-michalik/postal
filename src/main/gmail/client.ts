@@ -4,6 +4,7 @@ import type { EmailAttachment, EmailMessage, FolderLabel } from '@shared/types'
 import type { GmailAuthManager } from './auth'
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me'
+const GMAIL_BATCH_URL = 'https://gmail.googleapis.com/batch/gmail/v1'
 
 function decodeHtmlEntities(input: string): string {
   return (input || '')
@@ -112,6 +113,172 @@ export function extractAttachments(payload?: GmailPayloadPart): EmailAttachment[
   }
   walk(payload)
   return out
+}
+
+export interface GmailRawMessage {
+  id: string
+  threadId: string
+  labelIds?: string[]
+  snippet?: string
+  internalDate?: string
+  payload?: GmailPayloadPart
+}
+
+export function parseGmailMessageToEmail(
+  msg: GmailRawMessage,
+  knownNoAttachments = false
+): EmailMessage {
+  const headers = msg.payload?.headers || []
+  const getHeader = (name: string) =>
+    headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || ''
+
+  const { fromName, fromEmail } = parseFromHeader(getHeader('From'))
+  const subject = getHeader('Subject') || '(no subject)'
+  const timestamp = msg.internalDate ? Number(msg.internalDate) : Date.now()
+  const labelIds = msg.labelIds || ['INBOX']
+  const attachments = knownNoAttachments ? [] : extractAttachments(msg.payload)
+
+  const email: EmailMessage = {
+    id: msg.id,
+    threadId: msg.threadId,
+    fromName,
+    fromEmail,
+    subject,
+    snippet: decodeHtmlEntities(msg.snippet || ''),
+    dateIso: new Date(timestamp).toISOString(),
+    timestamp,
+    labelIds,
+    isUnread: labelIds.includes('UNREAD'),
+    hasAttachments: attachments.length > 0,
+    attachments
+  }
+  email.clusterKey = computeClusterKey(email)
+  return email
+}
+
+export interface BatchPartResult {
+  contentId?: string
+  status: number
+  bodyText: string
+  json?: unknown
+}
+
+/**
+ * Parses a Gmail HTTP multipart/mixed batch response into individual sub-responses.
+ */
+export function parseGmailBatchResponse(contentType: string, rawBody: string): BatchPartResult[] {
+  const boundaryMatch = contentType.match(/boundary=([^\s;]+)/i)
+  if (!boundaryMatch) return []
+  const boundary = boundaryMatch[1].replace(/^["']|["']$/g, '')
+  const delimiter = `--${boundary}`
+
+  const segments = rawBody.split(delimiter)
+  const results: BatchPartResult[] = []
+
+  for (const seg of segments) {
+    const trimmed = seg.trim()
+    if (!trimmed || trimmed === '--') continue
+
+    // Normalize line endings for reliable header/body splitting
+    const normalized = seg.replace(/\r\n/g, '\n')
+    // Part headers come before the first blank line; inner HTTP response comes after
+    const firstSplit = normalized.indexOf('\n\n')
+    if (firstSplit < 0) continue
+
+    const partHeaders = normalized.slice(0, firstSplit)
+    const cidMatch = partHeaders.match(/^Content-ID:\s*<?([^>\r\n]+)>?/im)
+    const contentId = cidMatch ? cidMatch[1].trim() : undefined
+
+    const innerHttp = normalized.slice(firstSplit + 2).trimStart()
+    const statusMatch = innerHttp.match(/^HTTP\/[0-9.]+\s+(\d{3})/i)
+    if (!statusMatch) continue
+    const status = Number(statusMatch[1])
+
+    const httpBodySplit = innerHttp.indexOf('\n\n')
+    const bodyText = httpBodySplit >= 0 ? innerHttp.slice(httpBodySplit + 2).trim() : ''
+
+    let json: unknown
+    if (bodyText.startsWith('{') || bodyText.startsWith('[')) {
+      try {
+        json = JSON.parse(bodyText)
+      } catch {
+        json = undefined
+      }
+    }
+
+    results.push({ contentId, status, bodyText, json })
+  }
+
+  return results
+}
+
+export interface GmailHistoryRecord {
+  messagesAdded?: Array<{ message?: { id?: string; labelIds?: string[] } }>
+  messagesDeleted?: Array<{ message?: { id?: string } }>
+  labelsAdded?: Array<{ message?: { id?: string; labelIds?: string[] }; labelIds?: string[] }>
+  labelsRemoved?: Array<{ message?: { id?: string; labelIds?: string[] }; labelIds?: string[] }>
+}
+
+export interface GmailHistoryDelta {
+  expired: boolean
+  latestHistoryId?: string
+  addedIds: string[]
+  removedIds: string[]
+}
+
+/**
+ * Computes net INBOX additions and removals from a sequence of Gmail History records.
+ */
+export function extractInboxHistoryDelta(records: GmailHistoryRecord[]): {
+  addedIds: string[]
+  removedIds: string[]
+} {
+  // Track the final state per messageId in chronological order
+  const state = new Map<string, 'added' | 'removed'>()
+
+  for (const rec of records) {
+    if (rec.messagesAdded) {
+      for (const item of rec.messagesAdded) {
+        const id = item.message?.id
+        const labels = item.message?.labelIds || []
+        if (id && labels.includes('INBOX')) {
+          state.set(id, 'added')
+        }
+      }
+    }
+    if (rec.labelsAdded) {
+      for (const item of rec.labelsAdded) {
+        const id = item.message?.id
+        if (id && item.labelIds?.includes('INBOX')) {
+          state.set(id, 'added')
+        }
+      }
+    }
+    if (rec.labelsRemoved) {
+      for (const item of rec.labelsRemoved) {
+        const id = item.message?.id
+        if (id && item.labelIds?.includes('INBOX')) {
+          state.set(id, 'removed')
+        }
+      }
+    }
+    if (rec.messagesDeleted) {
+      for (const item of rec.messagesDeleted) {
+        const id = item.message?.id
+        if (id) {
+          state.set(id, 'removed')
+        }
+      }
+    }
+  }
+
+  const addedIds: string[] = []
+  const removedIds: string[] = []
+  for (const [id, st] of state.entries()) {
+    if (st === 'added') addedIds.push(id)
+    else removedIds.push(id)
+  }
+  return { addedIds, removedIds }
 }
 
 export class GmailClient {
@@ -248,51 +415,225 @@ export class GmailClient {
     return ids
   }
 
-  async fetchMessageMetadata(id: string): Promise<EmailMessage | null> {
-    try {
+  /**
+   * Quickly lists all INBOX message IDs that have attachments (~2s total) so bulk sync can use
+   * ultra-fast format=metadata for the ~85% of emails without attachments.
+   */
+  async listInboxAttachmentMessageIds(): Promise<Set<string>> {
+    const ids = new Set<string>()
+    let pageToken: string | undefined
+
+    do {
       const params = new URLSearchParams({
-        format: 'full',
-        fields: METADATA_WITH_ATTACHMENTS_FIELDS
+        labelIds: 'INBOX',
+        q: 'has:attachment',
+        maxResults: '500'
+      })
+      if (pageToken) params.set('pageToken', pageToken)
+
+      const page = await this.request<{
+        messages?: Array<{ id: string }>
+        nextPageToken?: string
+      }>(`/messages?${params.toString()}`)
+
+      if (page.messages) {
+        for (const m of page.messages) ids.add(m.id)
+      }
+      pageToken = page.nextPageToken
+    } while (pageToken)
+
+    return ids
+  }
+
+  /**
+   * Fetches incremental INBOX changes since `startHistoryId` via Gmail History API.
+   * Returns `{ expired: true }` on HTTP 404 so caller can fall back to full reconciliation.
+   */
+  async listInboxHistory(startHistoryId: string): Promise<GmailHistoryDelta> {
+    const allRecords: GmailHistoryRecord[] = []
+    let pageToken: string | undefined
+    let latestHistoryId: string | undefined
+
+    do {
+      const params = new URLSearchParams({
+        startHistoryId,
+        labelId: 'INBOX',
+        maxResults: '500'
+      })
+      params.append('historyTypes', 'messageAdded')
+      params.append('historyTypes', 'messageDeleted')
+      params.append('historyTypes', 'labelAdded')
+      params.append('historyTypes', 'labelRemoved')
+      if (pageToken) params.set('pageToken', pageToken)
+
+      await this.paceRequest()
+      const token = await this.auth.getValidAccessToken()
+      const res = await fetch(`${GMAIL_API_BASE}/history?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` }
       })
 
-      const msg = await this.request<{
-        id: string
-        threadId: string
-        labelIds?: string[]
-        snippet?: string
-        internalDate?: string
-        payload?: GmailPayloadPart
-      }>(`/messages/${encodeURIComponent(id)}?${params.toString()}`)
-
-      const headers = msg.payload?.headers || []
-      const getHeader = (name: string) =>
-        headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || ''
-
-      const { fromName, fromEmail } = parseFromHeader(getHeader('From'))
-      const subject = getHeader('Subject') || '(no subject)'
-      const timestamp = msg.internalDate ? Number(msg.internalDate) : Date.now()
-      const labelIds = msg.labelIds || ['INBOX']
-      const attachments = extractAttachments(msg.payload)
-
-      const email: EmailMessage = {
-        id: msg.id,
-        threadId: msg.threadId,
-        fromName,
-        fromEmail,
-        subject,
-        snippet: decodeHtmlEntities(msg.snippet || ''),
-        dateIso: new Date(timestamp).toISOString(),
-        timestamp,
-        labelIds,
-        isUnread: labelIds.includes('UNREAD'),
-        hasAttachments: attachments.length > 0,
-        attachments
+      if (res.status === 404) {
+        return { expired: true, addedIds: [], removedIds: [] }
       }
-      email.clusterKey = computeClusterKey(email)
-      return email
+
+      if (!res.ok) {
+        const body = await res.text()
+        throw new Error(`Gmail History API ${res.status}: ${body.slice(0, 240)}`)
+      }
+
+      const page = (await res.json()) as {
+        history?: GmailHistoryRecord[]
+        historyId?: string
+        nextPageToken?: string
+      }
+
+      if (page.historyId) latestHistoryId = page.historyId
+      if (page.history) allRecords.push(...page.history)
+      pageToken = page.nextPageToken
+    } while (pageToken)
+
+    const { addedIds, removedIds } = extractInboxHistoryDelta(allRecords)
+    return {
+      expired: false,
+      latestHistoryId: latestHistoryId || startHistoryId,
+      addedIds,
+      removedIds
+    }
+  }
+
+  async fetchMessageMetadata(id: string, knownNoAttachments = false): Promise<EmailMessage | null> {
+    try {
+      const params = knownNoAttachments
+        ? new URLSearchParams([
+            ['format', 'metadata'],
+            ['metadataHeaders', 'From'],
+            ['metadataHeaders', 'Subject'],
+            ['metadataHeaders', 'Date']
+          ])
+        : new URLSearchParams({
+            format: 'full',
+            fields: METADATA_WITH_ATTACHMENTS_FIELDS
+          })
+
+      const msg = await this.request<GmailRawMessage>(
+        `/messages/${encodeURIComponent(id)}?${params.toString()}`
+      )
+      return parseGmailMessageToEmail(msg, knownNoAttachments)
     } catch {
       return null
     }
+  }
+
+  /**
+   * Fetches up to 25 messages in ONE single HTTP POST via Gmail's /batch/gmail/v1 endpoint.
+   * Uses ultra-fast format=metadata for messages not in `attachmentIdSet`, and format=full
+   * with a minimal attachment-only fields projection for messages with attachments.
+   * Automatically retries any rate-limited sub-items cleanly.
+   */
+  async fetchMetadataBatch(
+    ids: string[],
+    attachmentIdSet?: Set<string>,
+    attempt = 0
+  ): Promise<{ emails: EmailMessage[]; failedIds: string[] }> {
+    if (ids.length === 0) return { emails: [], failedIds: [] }
+
+    // Pace entire batch so 25 gets (125 quota units) stays comfortably under Gmail's 250 units/s cap
+    await this.paceRequest(Math.max(250, ids.length * 24))
+
+    const boundary = `postal_batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const parts: string[] = []
+
+    ids.forEach((id, idx) => {
+      const knownNoAttachments = attachmentIdSet ? !attachmentIdSet.has(id) : false
+      const query = knownNoAttachments
+        ? 'format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date'
+        : `format=full&fields=${encodeURIComponent(METADATA_WITH_ATTACHMENTS_FIELDS)}`
+
+      parts.push(
+        `--${boundary}\r\n` +
+          `Content-Type: application/http\r\n` +
+          `Content-ID: <item_${idx}>\r\n\r\n` +
+          `GET /gmail/v1/users/me/messages/${encodeURIComponent(id)}?${query} HTTP/1.1\r\n\r\n`
+      )
+    })
+
+    const payload = parts.join('') + `--${boundary}--\r\n`
+    const token = await this.auth.getValidAccessToken()
+    const res = await fetch(GMAIL_BATCH_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': `multipart/mixed; boundary=${boundary}`
+      },
+      body: payload
+    })
+
+    if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
+      if (attempt < 6) {
+        const backoffMs = Math.min(12000, 800 * Math.pow(2, attempt) + Math.random() * 400)
+        await new Promise((r) => setTimeout(r, backoffMs))
+        return this.fetchMetadataBatch(ids, attachmentIdSet, attempt + 1)
+      }
+      return { emails: [], failedIds: [...ids] }
+    }
+
+    if (!res.ok) {
+      // Fallback gracefully to individual fetches if batch endpoint ever rejects
+      const fallbackEmails: EmailMessage[] = []
+      const failedIds: string[] = []
+      for (const id of ids) {
+        const knownNoAttachments = attachmentIdSet ? !attachmentIdSet.has(id) : false
+        const em = await this.fetchMessageMetadata(id, knownNoAttachments)
+        if (em) fallbackEmails.push(em)
+        else failedIds.push(id)
+      }
+      return { emails: fallbackEmails, failedIds }
+    }
+
+    const contentType = res.headers.get('content-type') || ''
+    const rawBody = await res.text()
+    const parsedParts = parseGmailBatchResponse(contentType, rawBody)
+
+    const emails: EmailMessage[] = []
+    const retryIds: string[] = []
+    const seenIndices = new Set<number>()
+
+    for (const part of parsedParts) {
+      const idxMatch = part.contentId?.match(/item_(\d+)/)
+      if (!idxMatch) continue
+      const idx = Number(idxMatch[1])
+      const id = ids[idx]
+      if (!id) continue
+      seenIndices.add(idx)
+
+      if (part.status === 200 && part.json && typeof part.json === 'object') {
+        const knownNoAttachments = attachmentIdSet ? !attachmentIdSet.has(id) : false
+        emails.push(parseGmailMessageToEmail(part.json as GmailRawMessage, knownNoAttachments))
+      } else if (part.status === 404) {
+        // Message was deleted between ID list and fetch — safely skip
+      } else if (
+        part.status === 429 ||
+        part.status >= 500 ||
+        (part.status === 403 && /rateLimitExceeded|userRateLimitExceeded/i.test(part.bodyText))
+      ) {
+        retryIds.push(id)
+      }
+    }
+
+    // Any ID missing from batch response gets retried
+    ids.forEach((id, idx) => {
+      if (!seenIndices.has(idx)) retryIds.push(id)
+    })
+
+    if (retryIds.length > 0 && attempt < 5) {
+      const backoffMs = Math.min(10000, 750 * Math.pow(2, attempt) + Math.random() * 350)
+      await new Promise((r) => setTimeout(r, backoffMs))
+      const retried = await this.fetchMetadataBatch(retryIds, attachmentIdSet, attempt + 1)
+      emails.push(...retried.emails)
+      return { emails, failedIds: retried.failedIds }
+    }
+
+    return { emails, failedIds: retryIds }
   }
 
   async fetchMessageAttachments(id: string): Promise<EmailAttachment[]> {

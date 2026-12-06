@@ -817,6 +817,15 @@ export function App() {
                 ? Math.min(100, Math.round(((st.newFetched ?? 0) / Math.max(1, st.newTotal ?? 1)) * 100))
                 : null
               const alreadyCached = Math.max(0, st.totalInbox - (st.newTotal ?? 0))
+              const remaining = Math.max(0, (st.newTotal ?? 0) - (st.newFetched ?? 0))
+              const speed = st.emailsPerSec ?? 0
+              const etaSec = speed > 0 ? Math.ceil(remaining / speed) : null
+              const etaText =
+                etaSec === null
+                  ? null
+                  : etaSec < 60
+                    ? `~${etaSec}s left`
+                    : `~${Math.ceil(etaSec / 60)} min left`
 
               return (
                 <div className="flex w-full max-w-md flex-col items-center rounded-3xl border border-stone-900/10 bg-white/90 p-9 text-center shadow-lg dark:border-white/10 dark:bg-zinc-900/90">
@@ -830,15 +839,25 @@ export function App() {
                         ? `Fetching ${(st.newTotal ?? 0).toLocaleString()} new ${
                             st.newTotal === 1 ? 'email' : 'emails'
                           }`
-                        : 'Checking Gmail inbox...'}
+                        : st.isIncremental
+                          ? 'Checking for new emails...'
+                          : 'Checking Gmail inbox...'}
                   </h2>
                   <p className="mt-1.5 text-xs leading-relaxed text-stone-500 dark:text-stone-400">
                     {isDownloading ? (
                       <>
                         {(st.newFetched ?? 0).toLocaleString()} of{' '}
                         {(st.newTotal ?? 0).toLocaleString()} fetched
-                        {alreadyCached > 0 && ` · ${alreadyCached.toLocaleString()} already cached`}
+                        {speed > 0 && ` · ~${speed}/sec`}
+                        {etaText && ` · ${etaText}`}
+                        {alreadyCached > 0 && (
+                          <span className="mt-0.5 block opacity-75">
+                            {alreadyCached.toLocaleString()} already cached locally
+                          </span>
+                        )}
                       </>
+                    ) : st.isIncremental ? (
+                      'Checking Gmail history for new mail & remote deletions...'
                     ) : st.totalInbox > 0 ? (
                       `Scanning inbox list (${st.totalInbox.toLocaleString()} messages found so far)...`
                     ) : (

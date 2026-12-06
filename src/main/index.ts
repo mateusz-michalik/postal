@@ -432,15 +432,19 @@ function registerIpcHandlers(): void {
   ipcMain.handle('postal:disconnectGmail', () => {
     auth.disconnect()
     store.clearMailData()
+    store.deleteKv('gmail_history_id')
+    store.deleteKv('gmail_full_sync_complete')
+    store.deleteKv('gmail_last_synced_at')
+    store.deleteKv('gmail_initial_inbox_count')
     gmailUndoStack = []
     gmailProcessedCount = 0
     currentMode = 'demo'
     return buildSnapshot()
   })
 
-  ipcMain.handle('postal:triggerSync', async () => {
+  ipcMain.handle('postal:triggerSync', async (_event, forceFull?: boolean) => {
     if (currentMode === 'gmail' && auth.isSignedIn()) {
-      await syncEngine.syncInbox()
+      await syncEngine.syncInbox(Boolean(forceFull))
     }
   })
 

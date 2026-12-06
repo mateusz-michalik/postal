@@ -24,7 +24,7 @@ const bridge: PostalBridge = {
   importOAuthJson: () => ipcRenderer.invoke('postal:importOAuthJson'),
   connectGmail: () => ipcRenderer.invoke('postal:connectGmail'),
   disconnectGmail: () => ipcRenderer.invoke('postal:disconnectGmail'),
-  triggerSync: () => ipcRenderer.invoke('postal:triggerSync'),
+  triggerSync: (forceFull?: boolean) => ipcRenderer.invoke('postal:triggerSync', forceFull),
 
   getWhisperStatus: () => ipcRenderer.invoke('postal:getWhisperStatus'),
   initWhisper: () => ipcRenderer.invoke('postal:initWhisper'),
