@@ -226,4 +226,74 @@ describe('buildEmailStacks', () => {
     expect(amazonShip?.emails.length).toBe(28)
     expect(amazonDeals?.emails.length).toBe(4)
   })
+
+  it('in From mode, unifies quirky From formats, self-replied threads, and previously expanded senders into one stack', () => {
+    const now = Date.now()
+    const emails = [
+      {
+        id: 'p1',
+        threadId: 't_p1',
+        fromName: 'Paul',
+        fromEmail: 'paul@traffic.com',
+        subject: 'Brief 1',
+        snippet: 'Hey',
+        dateIso: new Date(now - 5000).toISOString(),
+        timestamp: now - 5000,
+        labelIds: ['INBOX'],
+        isUnread: false,
+        hasAttachments: false
+      },
+      {
+        id: 'p2',
+        threadId: 't_p2',
+        fromName: 'Paul Smith',
+        fromEmail: 'Paul@Traffic.com (Paul Smith)',
+        subject: 'Brief 2',
+        snippet: 'Old client format',
+        dateIso: new Date(now - 4000).toISOString(),
+        timestamp: now - 4000,
+        labelIds: ['INBOX'],
+        isUnread: false,
+        hasAttachments: false
+      },
+      // Thread started by Paul where YOU sent the latest reply
+      {
+        id: 'p3',
+        threadId: 't_p3',
+        fromName: 'Paul',
+        fromEmail: 'paul@traffic.com',
+        subject: 'Invoice question',
+        snippet: 'Can you resend?',
+        dateIso: new Date(now - 3000).toISOString(),
+        timestamp: now - 3000,
+        labelIds: ['INBOX'],
+        isUnread: false,
+        hasAttachments: false
+      },
+      {
+        id: 'p4',
+        threadId: 't_p3',
+        fromName: 'Me',
+        fromEmail: 'me@gmail.com',
+        subject: 'Re: Invoice question',
+        snippet: 'Sent!',
+        dateIso: new Date(now - 1000).toISOString(),
+        timestamp: now - 1000,
+        labelIds: ['INBOX'],
+        isUnread: false,
+        hasAttachments: false
+      }
+    ]
+
+    const stacks = buildEmailStacks(emails, {
+      sortOrder: 'largest',
+      clusterMode: 'sender',
+      accountEmail: 'me@gmail.com',
+      expandedSenders: new Set(['paul@traffic.com'])
+    })
+
+    expect(stacks.length).toBe(1)
+    expect(stacks[0].id).toBe('from::paul@traffic.com')
+    expect(stacks[0].emails.length).toBe(4)
+  })
 })

@@ -142,6 +142,7 @@ export function App() {
     return buildEmailStacks(snapshot.emails, {
       sortOrder,
       clusterMode,
+      accountEmail: snapshot.syncStatus.accountEmail,
       standaloneIds,
       expandedSenders,
       excludedSmartSenders,

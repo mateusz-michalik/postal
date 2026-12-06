@@ -191,9 +191,13 @@ export function normalizeSubjectTemplate(rawSubject: string): string {
   return s || '(no subject)'
 }
 
+const BARE_EMAIL_REGEX = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i
+
 export function normalizeSenderKey(fromEmail: string): string {
-  const email = (fromEmail || '').trim().toLowerCase()
-  return email || 'unknown@sender'
+  const raw = (fromEmail || '').trim().toLowerCase()
+  if (!raw) return 'unknown@sender'
+  const match = raw.match(BARE_EMAIL_REGEX)
+  return match ? match[0] : raw
 }
 
 export function computeClusterKey(email: Pick<EmailMessage, 'fromEmail' | 'subject'>): string {
@@ -315,8 +319,10 @@ export function classifySmartIntent(email: EmailMessage): SmartIntentMatch | nul
 
 export interface BuildStacksOptions {
   sortOrder: SortOrder
-  /** Clustering granularity: 'strict' (default), 'brand' (root domain), or 'smart' (cross-vendor intents) */
+  /** Clustering granularity: 'strict' (default), 'sender' (exact From email), 'brand', or 'smart' */
   clusterMode?: ClusterMode
+  /** Connected user's own email address (excluded when attributing multi-message threads in From mode) */
+  accountEmail?: string
   /** Email IDs manually pulled out of a stack as outliers */
   standaloneIds?: Set<string>
   /** Sender email addresses explicitly expanded to group all emails from that sender */
@@ -348,14 +354,20 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
   const {
     sortOrder,
     clusterMode = 'strict',
+    accountEmail,
     standaloneIds = new Set(),
     expandedSenders = new Set(),
     excludedSmartSenders = new Set(),
     skippedStackIds = new Set()
   } = options
 
-  // Step 1: Partition all INBOX messages by Gmail threadId first so threaded replies stay unified
+  const selfKey = accountEmail ? normalizeSenderKey(accountEmail) : null
+
+  // Step 1: Partition all INBOX messages by Gmail threadId first so threaded replies stay unified,
+  // and count overall inbox volume per normalized sender so multi-participant threads in From mode
+  // attribute cleanly to the dominant external sender (never splitting across self-replies).
   const byThread = new Map<string, EmailMessage[]>()
+  const senderTotals = new Map<string, number>()
   for (const email of emails) {
     if (!email.labelIds.includes('INBOX')) continue
     const tid = email.threadId || email.id
@@ -365,6 +377,8 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
     } else {
       byThread.set(tid, [email])
     }
+    const sk = normalizeSenderKey(email.fromEmail)
+    senderTotals.set(sk, (senderTotals.get(sk) || 0) + 1)
   }
 
   const buckets = new Map<string, InternalBucket>()
@@ -384,10 +398,37 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
 
   for (const [threadId, threadEmails] of byThread.entries()) {
     if (threadEmails.length > 1) {
-      // Multi-message Gmail thread: always keep all messages of the conversation unified.
-      // If any participant in this thread is expanded via "Group all from sender",
-      // merge the entire thread into that sender's expanded bucket (preferring newest sender).
       const orderedThread = [...threadEmails].sort((a, b) => b.timestamp - a.timestamp)
+
+      if (clusterMode === 'sender') {
+        // Pick dominant external (non-self) sender in this thread so a self-reply never splits a contact's stack
+        const externalMsgs = selfKey
+          ? orderedThread.filter((m) => normalizeSenderKey(m.fromEmail) !== selfKey)
+          : orderedThread
+        const candidates = externalMsgs.length > 0 ? externalMsgs : orderedThread
+
+        let chosenMsg = candidates[0]
+        let bestCount = senderTotals.get(normalizeSenderKey(chosenMsg.fromEmail)) || 0
+        for (const m of candidates) {
+          const c = senderTotals.get(normalizeSenderKey(m.fromEmail)) || 0
+          if (c > bestCount) {
+            bestCount = c
+            chosenMsg = m
+          }
+        }
+
+        const primarySender = normalizeSenderKey(chosenMsg.fromEmail)
+        pushToBucket(`from::${primarySender}`, threadEmails, {
+          groupKind: 'sender',
+          groupBadgeLabel: chosenMsg.fromName || primarySender,
+          isSenderExpanded: false,
+          isThread: false
+        })
+        continue
+      }
+
+      // Multi-message Gmail thread in Strict / Brand / Smart modes:
+      // keep all messages unified; merge into expanded sender if user toggled "Group all from sender"
       const matchedExpandedSender = orderedThread
         .map((m) => normalizeSenderKey(m.fromEmail))
         .find((sk) => expandedSenders.has(sk))
@@ -404,21 +445,6 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
             emails: [...threadEmails],
             groupKind: 'sender',
             isSenderExpanded: true,
-            isThread: false
-          })
-        }
-      } else if (clusterMode === 'sender') {
-        const primarySender = normalizeSenderKey(orderedThread[0].fromEmail)
-        const key = `from::${primarySender}`
-        const existing = buckets.get(key)
-        if (existing) {
-          existing.emails.push(...threadEmails)
-        } else {
-          buckets.set(key, {
-            emails: [...threadEmails],
-            groupKind: 'sender',
-            groupBadgeLabel: orderedThread[0].fromName || primarySender,
-            isSenderExpanded: false,
             isThread: false
           })
         }
@@ -447,20 +473,20 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
       continue
     }
 
-    if (expandedSenders.has(senderKey)) {
-      pushToBucket(`sender::${senderKey}`, [email], {
-        groupKind: 'sender',
-        isSenderExpanded: true,
-        isThread: false
-      })
-      continue
-    }
-
     if (clusterMode === 'sender') {
       pushToBucket(`from::${senderKey}`, [email], {
         groupKind: 'sender',
         groupBadgeLabel: email.fromName || senderKey,
         isSenderExpanded: false,
+        isThread: false
+      })
+      continue
+    }
+
+    if (expandedSenders.has(senderKey)) {
+      pushToBucket(`sender::${senderKey}`, [email], {
+        groupKind: 'sender',
+        isSenderExpanded: true,
         isThread: false
       })
       continue

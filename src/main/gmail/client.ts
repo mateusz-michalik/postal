@@ -18,14 +18,23 @@ function decodeHtmlEntities(input: string): string {
 
 function parseFromHeader(raw: string): { fromName: string; fromEmail: string } {
   const cleaned = (raw || '').trim()
-  const match = cleaned.match(/^(.*?)\s*<([^>]+)>$/)
-  if (match) {
-    const name = match[1].replace(/^["']|["']$/g, '').trim()
-    const email = match[2].trim().toLowerCase()
+  const angleMatch = cleaned.match(/^(.*?)\s*<([^>]+)>/)
+  if (angleMatch) {
+    const name = angleMatch[1].replace(/^["']|["']$/g, '').trim()
+    const emailMatch = angleMatch[2].match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i)
+    const email = (emailMatch ? emailMatch[0] : angleMatch[2]).trim().toLowerCase()
     return { fromName: name || email, fromEmail: email }
   }
-  const email = cleaned.replace(/^<|>$/g, '').trim().toLowerCase()
-  return { fromName: email || 'Unknown Sender', fromEmail: email || 'unknown@sender' }
+  // Handle RFC 822 comments like "paul@traffic.com (Paul Smith)" or quoted bare emails
+  const bareMatch = cleaned.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i)
+  if (bareMatch) {
+    const email = bareMatch[0].toLowerCase()
+    const commentMatch = cleaned.match(/\(([^)]+)\)/)
+    const name = commentMatch ? commentMatch[1].trim() : email
+    return { fromName: name || email, fromEmail: email }
+  }
+  const fallback = cleaned.replace(/^<|>$/g, '').trim().toLowerCase()
+  return { fromName: fallback || 'Unknown Sender', fromEmail: fallback || 'unknown@sender' }
 }
 
 function decodeBase64Url(data: string): string {
