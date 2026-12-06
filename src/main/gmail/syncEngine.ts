@@ -136,6 +136,7 @@ export class GmailSyncEngine {
           const now = Date.now()
           this.lastSyncedAt = now
           this.store.setKv(KV_LAST_SYNCED_AT, String(now))
+          this.store.flushSync()
 
           const finalCount = this.store.getAllInboxEmails().length
           this.totalInbox = finalCount
@@ -193,37 +194,50 @@ export class GmailSyncEngine {
       this.phase = missingIds.length > 0 ? 'downloading' : 'idle'
       this.emitStatus()
 
-      let totalFailed = 0
+      let remainingIds = [...missingIds]
 
-      if (missingIds.length > 0) {
+      if (remainingIds.length > 0) {
         // Pre-query which inbox messages have attachments (~2s) so ~85% of emails can use
         // ultra-fast format=metadata inside 25-message HTTP batches!
         const attachmentIdSet =
-          missingIds.length > 40 ? await this.client.listInboxAttachmentMessageIds() : undefined
+          remainingIds.length > 40 ? await this.client.listInboxAttachmentMessageIds() : undefined
 
-        const chunks = this.chunkArray(missingIds, 25)
         const startedAt = Date.now()
         const pendingSave: EmailMessage[] = []
 
-        // 2 concurrent batch pipelines of 25 messages each = ~30–40 emails/sec cleanly under quota
-        await this.client.runWithConcurrency(chunks, 2, async (chunk) => {
-          const { emails, failedIds } = await this.client.fetchMetadataBatch(chunk, attachmentIdSet)
-          totalFailed += failedIds.length
-          if (emails.length > 0) {
-            pendingSave.push(...emails)
-            this.syncedCount += emails.length
+        // Up to 4 passes: initial 2-pipeline pass + up to 3 gentler cooldown sweeps for any 429 stragglers
+        for (let pass = 0; pass < 4 && remainingIds.length > 0; pass++) {
+          if (pass > 0) {
+            await new Promise((r) => setTimeout(r, 3000 * pass))
           }
-          this.newFetched += chunk.length
 
-          const elapsedSec = Math.max(0.5, (Date.now() - startedAt) / 1000)
-          this.emailsPerSec = Math.round(this.newFetched / elapsedSec)
+          const chunks = this.chunkArray(remainingIds, pass === 0 ? 25 : 15)
+          const concurrency = pass === 0 ? 2 : 1
+          const nextRemaining: string[] = []
 
-          if (pendingSave.length >= 100) {
-            const toSave = pendingSave.splice(0, pendingSave.length)
-            this.store.upsertEmails(toSave)
-          }
-          this.emitStatus()
-        })
+          await this.client.runWithConcurrency(chunks, concurrency, async (chunk) => {
+            const { emails, failedIds } = await this.client.fetchMetadataBatch(chunk, attachmentIdSet)
+            if (failedIds.length > 0) {
+              nextRemaining.push(...failedIds)
+            }
+            if (emails.length > 0) {
+              pendingSave.push(...emails)
+              this.syncedCount += emails.length
+              this.newFetched += emails.length
+            }
+
+            const elapsedSec = Math.max(0.5, (Date.now() - startedAt) / 1000)
+            this.emailsPerSec = Math.round(this.newFetched / elapsedSec)
+
+            if (pendingSave.length >= 100) {
+              const toSave = pendingSave.splice(0, pendingSave.length)
+              this.store.upsertEmails(toSave)
+            }
+            this.emitStatus()
+          })
+
+          remainingIds = nextRemaining
+        }
 
         if (pendingSave.length > 0) {
           this.store.upsertEmails(pendingSave)
@@ -231,7 +245,7 @@ export class GmailSyncEngine {
       }
 
       // Mark baseline complete once all missing messages downloaded cleanly, enabling instant historyId sync!
-      if (totalFailed === 0 && baselineHistoryId) {
+      if (remainingIds.length === 0 && baselineHistoryId) {
         this.store.setKv(KV_HISTORY_ID, baselineHistoryId)
         this.store.setKv(KV_FULL_SYNC_COMPLETE, '1')
       }
@@ -239,6 +253,8 @@ export class GmailSyncEngine {
       const now = Date.now()
       this.lastSyncedAt = now
       this.store.setKv(KV_LAST_SYNCED_AT, String(now))
+      // Flush SQLite immediately so Ctrl+C right after sync never loses cached mail or historyId
+      this.store.flushSync()
 
       this.isSyncing = false
       this.phase = 'idle'
