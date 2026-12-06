@@ -11,6 +11,7 @@ export interface KeyboardShortcutHandlers {
   onSkip: () => void
   onUndo: () => void
   onToggleVoice: () => void
+  onToggleFilter: () => void
   onOpenQuickMove: () => void
   onOpenNewFolder: () => void
   onMoveToFolderIndex: (index: number) => void
@@ -81,6 +82,9 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers) {
       } else if (key === 'n' || key === 'N') {
         e.preventDefault()
         handlers.onOpenNewFolder()
+      } else if (key === 'f' || key === 'F') {
+        e.preventDefault()
+        handlers.onToggleFilter()
       } else if (key >= '1' && key <= '9') {
         e.preventDefault()
         handlers.onMoveToFolderIndex(Number(key) - 1)

@@ -16,6 +16,7 @@ const KEY_ROWS: Array<[string, string]> = [
   ['A', 'Archive (remove from Inbox, keep existing labels)'],
   ['S', 'Skip stack for later'],
   ['⌘Z / Z', 'Undo last action'],
+  ['F', 'Toggle Filter bar & Custom Stack builder'],
   ['N', 'Create new folder']
 ]
 

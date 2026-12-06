@@ -9,6 +9,7 @@ import {
   Moon,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Sun
 } from 'lucide-react'
@@ -23,10 +24,13 @@ interface TopBarProps {
   initialTotal: number
   sortOrder: SortOrder
   clusterMode: ClusterMode
+  filterOpen: boolean
+  activeFilterCount: number
   syncStatus: SyncStatus
   darkMode: boolean
   onChangeSort: (sort: SortOrder) => void
   onChangeClusterMode: (mode: ClusterMode) => void
+  onToggleFilter: () => void
   onOpenGmailModal: () => void
   onSwitchMode: (mode: AppMode) => void
   onResetDemo: () => void
@@ -43,10 +47,13 @@ export function TopBar({
   initialTotal,
   sortOrder,
   clusterMode,
+  filterOpen,
+  activeFilterCount,
   syncStatus,
   darkMode,
   onChangeSort,
   onChangeClusterMode,
+  onToggleFilter,
   onOpenGmailModal,
   onSwitchMode,
   onResetDemo,
@@ -195,6 +202,27 @@ export function TopBar({
             Oldest
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={onToggleFilter}
+          className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
+            activeFilterCount > 0
+              ? 'border-[#D95D39] bg-[#D95D39] text-white shadow-xs'
+              : filterOpen
+                ? 'border-stone-900/20 bg-white text-stone-900 shadow-xs dark:border-white/20 dark:bg-zinc-700 dark:text-white'
+                : 'border-stone-900/8 bg-stone-100/90 text-stone-600 hover:text-stone-900 dark:border-white/10 dark:bg-zinc-800/80 dark:text-stone-300 dark:hover:text-white'
+          }`}
+          title="Filter emails & build a Custom Stack (F)"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          <span>Filter</span>
+          {activeFilterCount > 0 && (
+            <span className="rounded-full bg-white/25 px-1.5 py-0.2 font-mono text-[10px] font-semibold">
+              {activeFilterCount}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* Right: Account / Mode + Sync + Theme + Help */}

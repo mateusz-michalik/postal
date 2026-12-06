@@ -4,7 +4,28 @@ export type SortOrder = 'largest' | 'newest' | 'oldest'
 
 export type ClusterMode = 'strict' | 'sender' | 'brand' | 'smart'
 
-export type StackGroupKind = 'thread' | 'strict' | 'brand' | 'smart' | 'sender' | 'single'
+export type StackGroupKind = 'thread' | 'strict' | 'brand' | 'smart' | 'sender' | 'custom' | 'single'
+
+export type FilterAgePreset = 'any' | 'newer_30d' | 'older_1y' | 'older_3y' | 'older_5y' | 'before_year'
+
+export interface EmailFilterCriteria {
+  /** Keywords to match across subject, snippet, and sender (comma = OR, spaces = AND) */
+  query: string
+  /** Keywords to exclude (comma-separated OR) */
+  excludeQuery: string
+  /** Sender name/email/domain filter (comma-separated OR) */
+  fromQuery: string
+  fromMode: 'include' | 'exclude'
+  /** '' = any, '__NONE__' = no user labels, or a specific label ID */
+  labelId: string
+  labelMode: 'include' | 'exclude'
+  attachments: 'any' | 'with' | 'without'
+  age: FilterAgePreset
+  beforeYear?: number
+  unreadOnly: boolean
+  /** True = combine all matching emails into 1 Custom Stack; false = filter normal stacks */
+  combineIntoSingleStack: boolean
+}
 
 export interface FolderLabel {
   id: string

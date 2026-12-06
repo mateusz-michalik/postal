@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
+import { CheckCircle2, RefreshCw, RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import postalIcon from './assets/postal-icon.png'
 import {
   buildEmailStacks,
   countEmailsFromSender,
   normalizeSenderKey
 } from '@shared/clustering'
+import {
+  buildCustomFilterStack,
+  countActiveFilterRules,
+  DEFAULT_EMAIL_FILTER,
+  filterInboxEmails,
+  isFilterActive
+} from '@shared/filtering'
 import {
   assignFolderHotkey,
   clearFolderHotkey,
@@ -18,12 +25,14 @@ import type {
   AppMode,
   AppSnapshot,
   ClusterMode,
+  EmailFilterCriteria,
   FolderLabel,
   SortOrder,
   VoiceMatchResult
 } from '@shared/types'
 import { ActionBar, ARCHIVE_TARGET_ID, TRASH_TARGET_ID } from './components/ActionBar'
 import { CardStack, type FlyOutTarget } from './components/CardStack'
+import { FilterBar } from './components/FilterBar'
 import { FolderRail } from './components/FolderRail'
 import { GmailConnectModal } from './components/GmailConnectModal'
 import { NewFolderModal } from './components/NewFolderModal'
@@ -71,6 +80,12 @@ export function App() {
   // Custom 1–9 folder hotkey state (persisted per mode/account in localStorage)
   const [customHotkeys, setCustomHotkeys] = useState<HotkeyAssignments | null>(null)
   const [editingHotkeyFolderId, setEditingHotkeyFolderId] = useState<string | null>(null)
+
+  // Custom Filter / Search Stack state
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [emailFilter, setEmailFilter] = useState<EmailFilterCriteria>(DEFAULT_EMAIL_FILTER)
+  const [customExcludedIds, setCustomExcludedIds] = useState<Set<string>>(() => new Set())
+  const [customExcludedSenders, setCustomExcludedSenders] = useState<Set<string>>(() => new Set())
 
   // Modals & toasts
   const [allowSortWhileSyncing, setAllowSortWhileSyncing] = useState(false)
@@ -151,9 +166,24 @@ export function App() {
     }
   }, [snapshot?.syncStatus.state])
 
+  const activeFilterCount = useMemo(() => countActiveFilterRules(emailFilter), [emailFilter])
+  const filterActive = isFilterActive(emailFilter)
+
+  const filteredEmails = useMemo(() => {
+    if (!snapshot || waitingForSync) return []
+    if (!filterActive) return snapshot.emails
+    return filterInboxEmails(snapshot.emails, emailFilter)
+  }, [snapshot, waitingForSync, filterActive, emailFilter])
+
   const stacks = useMemo(() => {
     if (!snapshot || waitingForSync) return []
-    return buildEmailStacks(snapshot.emails, {
+    if (filterActive && emailFilter.combineIntoSingleStack) {
+      return buildCustomFilterStack(filteredEmails, {
+        standaloneIds: customExcludedIds,
+        excludedSenders: customExcludedSenders
+      })
+    }
+    return buildEmailStacks(filteredEmails, {
       sortOrder,
       clusterMode,
       accountEmail: snapshot.syncStatus.accountEmail,
@@ -165,6 +195,11 @@ export function App() {
   }, [
     snapshot,
     waitingForSync,
+    filterActive,
+    emailFilter.combineIntoSingleStack,
+    filteredEmails,
+    customExcludedIds,
+    customExcludedSenders,
     sortOrder,
     clusterMode,
     standaloneIds,
@@ -446,8 +481,34 @@ export function App() {
     }
   }, [showToast])
 
+  const handleUpdateFilter = useCallback((next: EmailFilterCriteria) => {
+    setEmailFilter(next)
+    setCustomExcludedIds(new Set())
+    setCustomExcludedSenders(new Set())
+    setActiveCardIndex(0)
+  }, [])
+
+  const handleClearFilter = useCallback(() => {
+    setEmailFilter((prev) => ({
+      ...DEFAULT_EMAIL_FILTER,
+      combineIntoSingleStack: prev.combineIntoSingleStack
+    }))
+    setCustomExcludedIds(new Set())
+    setCustomExcludedSenders(new Set())
+    setActiveCardIndex(0)
+  }, [])
+
   const handleEjectEmail = useCallback(
     (emailId: string) => {
+      if (currentStack?.groupKind === 'custom') {
+        setCustomExcludedIds((prev) => {
+          const next = new Set(prev)
+          next.add(emailId)
+          return next
+        })
+        showToast('Removed 1 email from this custom stack', '#F59E0B', false)
+        return
+      }
       setStandaloneIds((prev) => {
         const next = new Set(prev)
         next.add(emailId)
@@ -455,12 +516,21 @@ export function App() {
       })
       showToast('Pulled 1 email out of stack for individual review', '#F59E0B', false)
     },
-    [showToast]
+    [currentStack?.groupKind, showToast]
   )
 
   const handleExcludeSenderFromGroup = useCallback(
     (fromEmail: string, fromName: string) => {
       const key = normalizeSenderKey(fromEmail)
+      if (currentStack?.groupKind === 'custom') {
+        setCustomExcludedSenders((prev) => {
+          const next = new Set(prev)
+          next.add(key)
+          return next
+        })
+        showToast(`Removed ${fromName} from this custom stack`, '#F59E0B', false)
+        return
+      }
       setExcludedSmartSenders((prev) => {
         const next = new Set(prev)
         next.add(key)
@@ -468,7 +538,7 @@ export function App() {
       })
       showToast(`Pulled ${fromName} out into its own stack`, '#F59E0B', false)
     },
-    [showToast]
+    [currentStack?.groupKind, showToast]
   )
 
   const handleChangeClusterMode = useCallback(
@@ -713,6 +783,7 @@ export function App() {
     onSkip: executeSkip,
     onUndo: () => void executeUndo(),
     onToggleVoice: () => setVoiceEnabled((v) => !v),
+    onToggleFilter: () => setFilterOpen((o) => !o),
     onOpenQuickMove: () => {
       if (currentStack) setQuickMoveOpen(true)
     },
@@ -774,16 +845,30 @@ export function App() {
         initialTotal={snapshot.totalInitialInboxCount}
         sortOrder={sortOrder}
         clusterMode={clusterMode}
+        filterOpen={filterOpen}
+        activeFilterCount={activeFilterCount}
         syncStatus={snapshot.syncStatus}
         darkMode={darkMode}
         onChangeSort={setSortOrder}
         onChangeClusterMode={handleChangeClusterMode}
+        onToggleFilter={() => setFilterOpen((o) => !o)}
         onOpenGmailModal={() => setGmailModalOpen(true)}
         onSwitchMode={(m) => void handleSwitchMode(m)}
         onResetDemo={() => void handleResetDemo()}
         onTriggerSync={() => void window.postal.triggerSync()}
         onToggleTheme={() => setDarkMode((d) => !d)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+
+      <FilterBar
+        open={filterOpen}
+        filter={emailFilter}
+        labels={snapshot.allLabels}
+        matchCount={stacks.reduce((acc, s) => acc + s.emails.length, 0)}
+        totalInboxCount={snapshot.emails.length}
+        onChange={handleUpdateFilter}
+        onReset={handleClearFilter}
+        onClose={() => setFilterOpen(false)}
       />
 
       {/* Main Three-Column Spatial Sorting Desk */}
@@ -907,6 +992,27 @@ export function App() {
               onDragMove={handleDragMove}
               onDragDrop={handleDragDrop}
             />
+          ) : filterActive ? (
+            <div className="flex max-w-md flex-col items-center rounded-3xl border border-stone-900/10 bg-white/90 p-10 text-center shadow-lg dark:border-white/10 dark:bg-zinc-900/90">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-stone-100 text-stone-500 dark:bg-zinc-800 dark:text-stone-300">
+                <SlidersHorizontal className="h-6 w-6" />
+              </div>
+              <h2 className="mt-4 text-lg font-semibold text-stone-900 dark:text-stone-100">
+                No emails match this filter
+              </h2>
+              <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">
+                Try broadening your filter rules, or clear the filter to return to all{' '}
+                {snapshot.emails.length.toLocaleString()} inbox emails.
+              </p>
+              <button
+                type="button"
+                onClick={handleClearFilter}
+                className="mt-5 inline-flex items-center gap-1.5 rounded-full bg-[#D95D39] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#C24A27]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Clear filter
+              </button>
+            </div>
           ) : (
             <div className="flex max-w-md flex-col items-center rounded-3xl border border-stone-900/10 bg-white/90 p-10 text-center shadow-lg dark:border-white/10 dark:bg-zinc-900/90">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
