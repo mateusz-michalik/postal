@@ -105,10 +105,16 @@ export interface SyncStatus {
   connected: boolean
   accountEmail?: string
   state: 'idle' | 'syncing' | 'error'
+  /** Current sync stage so the UI can distinguish checking IDs vs downloading new mail */
+  phase?: 'idle' | 'listing' | 'downloading' | 'flushing'
   /** Total inbox messages discovered during sync */
   totalInbox: number
   /** Messages downloaded into local cache so far */
   syncedCount: number
+  /** Number of new/uncached messages to download in the current sync pass */
+  newTotal?: number
+  /** Number of new/uncached messages downloaded so far in the current sync pass */
+  newFetched?: number
   /** Pending mutations waiting to push back to Gmail */
   pendingMutations: number
   lastSyncedAt?: number

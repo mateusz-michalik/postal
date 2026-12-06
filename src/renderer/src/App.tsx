@@ -73,6 +73,7 @@ export function App() {
   const [editingHotkeyFolderId, setEditingHotkeyFolderId] = useState<string | null>(null)
 
   // Modals & toasts
+  const [allowSortWhileSyncing, setAllowSortWhileSyncing] = useState(false)
   const [newFolderOpen, setNewFolderOpen] = useState(false)
   const [gmailModalOpen, setGmailModalOpen] = useState(false)
   const [quickMoveOpen, setQuickMoveOpen] = useState(false)
@@ -137,8 +138,21 @@ export function App() {
     }
   }, [])
 
+  const waitingForSync = Boolean(
+    snapshot &&
+      snapshot.mode === 'gmail' &&
+      snapshot.syncStatus.state === 'syncing' &&
+      !allowSortWhileSyncing
+  )
+
+  useEffect(() => {
+    if (snapshot?.syncStatus.state !== 'syncing') {
+      setAllowSortWhileSyncing(false)
+    }
+  }, [snapshot?.syncStatus.state])
+
   const stacks = useMemo(() => {
-    if (!snapshot) return []
+    if (!snapshot || waitingForSync) return []
     return buildEmailStacks(snapshot.emails, {
       sortOrder,
       clusterMode,
@@ -150,6 +164,7 @@ export function App() {
     })
   }, [
     snapshot,
+    waitingForSync,
     sortOrder,
     clusterMode,
     standaloneIds,
@@ -661,6 +676,7 @@ export function App() {
   })
 
   const anyModalOpen =
+    waitingForSync ||
     newFolderOpen ||
     gmailModalOpen ||
     quickMoveOpen ||
@@ -793,7 +809,71 @@ export function App() {
           ref={stageRef}
           className="relative flex min-w-0 flex-1 flex-col items-center justify-center px-6 py-4"
         >
-          {currentStack ? (
+          {waitingForSync ? (
+            (() => {
+              const st = snapshot.syncStatus
+              const isDownloading = st.phase === 'downloading' && (st.newTotal ?? 0) > 0
+              const pct = isDownloading
+                ? Math.min(100, Math.round(((st.newFetched ?? 0) / Math.max(1, st.newTotal ?? 1)) * 100))
+                : null
+              const alreadyCached = Math.max(0, st.totalInbox - (st.newTotal ?? 0))
+
+              return (
+                <div className="flex w-full max-w-md flex-col items-center rounded-3xl border border-stone-900/10 bg-white/90 p-9 text-center shadow-lg dark:border-white/10 dark:bg-zinc-900/90">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#D95D39]/12 text-[#D95D39] dark:bg-[#D95D39]/20">
+                    <RefreshCw className="h-6 w-6 animate-spin" />
+                  </div>
+                  <h2 className="mt-4 text-lg font-semibold text-stone-900 dark:text-stone-100">
+                    {st.phase === 'flushing'
+                      ? 'Saving recent changes to Gmail...'
+                      : isDownloading
+                        ? `Fetching ${(st.newTotal ?? 0).toLocaleString()} new ${
+                            st.newTotal === 1 ? 'email' : 'emails'
+                          }`
+                        : 'Checking Gmail inbox...'}
+                  </h2>
+                  <p className="mt-1.5 text-xs leading-relaxed text-stone-500 dark:text-stone-400">
+                    {isDownloading ? (
+                      <>
+                        {(st.newFetched ?? 0).toLocaleString()} of{' '}
+                        {(st.newTotal ?? 0).toLocaleString()} fetched
+                        {alreadyCached > 0 && ` · ${alreadyCached.toLocaleString()} already cached`}
+                      </>
+                    ) : st.totalInbox > 0 ? (
+                      `Scanning inbox list (${st.totalInbox.toLocaleString()} messages found so far)...`
+                    ) : (
+                      'Checking for new emails and pruning anything deleted elsewhere...'
+                    )}
+                  </p>
+
+                  <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-stone-200/80 dark:bg-zinc-800">
+                    {pct !== null ? (
+                      <div
+                        className="h-full rounded-full bg-[#D95D39] transition-all duration-300"
+                        style={{ width: `${Math.max(4, pct)}%` }}
+                      />
+                    ) : (
+                      <div className="h-full w-1/3 animate-pulse rounded-full bg-[#D95D39]/80" />
+                    )}
+                  </div>
+
+                  <p className="mt-3 text-[11px] text-stone-400 dark:text-stone-500">
+                    Stacks are built once sync finishes so every sender &amp; thread is complete.
+                  </p>
+
+                  {snapshot.emails.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setAllowSortWhileSyncing(true)}
+                      className="mt-4 rounded-full border border-stone-900/12 px-3.5 py-1.5 text-[11px] font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-800 dark:border-white/12 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-200"
+                    >
+                      Sort {snapshot.emails.length.toLocaleString()} cached emails anyway
+                    </button>
+                  )}
+                </div>
+              )
+            })()
+          ) : currentStack ? (
             <CardStack
               key={currentStack.id}
               stack={currentStack}

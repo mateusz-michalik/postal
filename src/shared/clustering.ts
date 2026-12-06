@@ -540,6 +540,23 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
     const newest = sortedEmails[0]
     const oldest = sortedEmails[sortedEmails.length - 1]
 
+    // In From mode, ensure the cover card (index 0) is the newest email actually FROM
+    // the bucket's primary sender — never a reply from another thread participant.
+    let coverEmail = newest
+    if (clusterKey.startsWith('from::')) {
+      const targetSender = clusterKey.slice('from::'.length)
+      const primaryIdx = sortedEmails.findIndex(
+        (m) => normalizeSenderKey(m.fromEmail) === targetSender
+      )
+      if (primaryIdx > 0) {
+        const [primaryMsg] = sortedEmails.splice(primaryIdx, 1)
+        sortedEmails.unshift(primaryMsg)
+        coverEmail = primaryMsg
+      } else if (primaryIdx === 0) {
+        coverEmail = sortedEmails[0]
+      }
+    }
+
     const labelSet = new Set<string>()
     const participantSet = new Set<string>()
     const senderMap = new Map<string, StackSenderSummary>()
@@ -577,9 +594,9 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
       isThread: bucket.isThread,
       participants: bucket.isThread ? Array.from(participantSet) : undefined,
       isSenderExpanded: bucket.isSenderExpanded,
-      fromName: newest.fromName || newest.fromEmail,
-      fromEmail: newest.fromEmail,
-      displaySubject: newest.subject,
+      fromName: coverEmail.fromName || coverEmail.fromEmail,
+      fromEmail: coverEmail.fromEmail,
+      displaySubject: coverEmail.subject,
       emails: sortedEmails,
       newestTimestamp: newest.timestamp,
       oldestTimestamp: oldest.timestamp,

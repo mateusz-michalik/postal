@@ -295,5 +295,7 @@ describe('buildEmailStacks', () => {
     expect(stacks.length).toBe(1)
     expect(stacks[0].id).toBe('from::paul@traffic.com')
     expect(stacks[0].emails.length).toBe(4)
+    expect(stacks[0].fromEmail.toLowerCase()).toContain('paul@traffic.com')
+    expect(stacks[0].emails[0].fromEmail.toLowerCase()).toContain('paul@traffic.com')
   })
 })

@@ -238,11 +238,17 @@ export function TopBar({
                       : 'bg-emerald-500'
                 }`}
               />
-              <span className="max-w-[150px] truncate">
+              <span className="max-w-[185px] truncate">
                 {syncStatus.state === 'syncing'
-                  ? `Syncing ${syncStatus.syncedCount.toLocaleString()}/${syncStatus.totalInbox.toLocaleString()}`
+                  ? syncStatus.phase === 'flushing'
+                    ? `Saving to Gmail (${syncStatus.pendingMutations})...`
+                    : syncStatus.phase === 'downloading' && (syncStatus.newTotal ?? 0) > 0
+                      ? `Fetching ${(syncStatus.newFetched ?? 0).toLocaleString()}/${(syncStatus.newTotal ?? 0).toLocaleString()} new`
+                      : syncStatus.totalInbox > 0
+                        ? `Checking Gmail (${syncStatus.totalInbox.toLocaleString()})...`
+                        : 'Checking Gmail...'
                   : syncStatus.pendingMutations > 0
-                    ? `Updating Gmail (${syncStatus.pendingMutations})...`
+                    ? `Saving to Gmail (${syncStatus.pendingMutations})...`
                     : syncStatus.accountEmail || 'Gmail'}
               </span>
             </button>
