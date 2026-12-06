@@ -2,7 +2,7 @@ export type AppMode = 'demo' | 'gmail'
 
 export type SortOrder = 'largest' | 'newest' | 'oldest'
 
-export type ClusterMode = 'strict' | 'brand' | 'smart'
+export type ClusterMode = 'strict' | 'sender' | 'brand' | 'smart'
 
 export type StackGroupKind = 'thread' | 'strict' | 'brand' | 'smart' | 'sender' | 'single'
 

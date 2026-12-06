@@ -1,5 +1,6 @@
 import {
   ArrowDownWideNarrow,
+  AtSign,
   Building2,
   CalendarArrowDown,
   CalendarArrowUp,
@@ -113,6 +114,19 @@ export function TopBar({
           >
             <Layers className="h-3.5 w-3.5" />
             Strict
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeClusterMode('sender')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all ${
+              clusterMode === 'sender'
+                ? 'bg-white text-stone-900 shadow-xs dark:bg-zinc-700 dark:text-white'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+            title="From: group all emails from the exact same email address regardless of subject"
+          >
+            <AtSign className="h-3.5 w-3.5" />
+            From
           </button>
           <button
             type="button"

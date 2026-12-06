@@ -34,8 +34,9 @@ If your Gmail inbox has quietly turned into a 27,000-message landfill of Amazon 
 ## Features
 
 - **100% Offline Voice Commands (Local Whisper)** — Turn on always-listening mode and speak folder names or actions (`delete`, `archive`, `skip`, `undo`, `next`, `pull out`). Uses local Voice Activity Detection + `onnx-community/whisper-tiny.en` right on your machine. Zero audio ever leaves your computer.
-- **3-Mode Smart Email Stacking (`Strict` / `Brand` / `Smart`)** — Choose your balance of precision vs. speed right from the top bar:
+- **4-Mode Smart Email Stacking (`Strict` / `From` / `Brand` / `Smart`)** — Choose your balance of precision vs. speed right from the top bar:
   - **Strict** *(default)*: Thread-first grouping, then exact sender + normalized subject template (lowest outlier risk).
+  - **From**: Groups all emails from the exact same `From` email address together regardless of subject line.
   - **Brand**: Rolls up vendor subdomains/aliases by root domain while automatically keeping Promotions separate from Orders/Updates (and never colliding personal `gmail.com` senders).
   - **Smart**: Cross-vendor intent buckets (*Shipping & Delivery*, *Security Codes & Logins*, *Bills & Statements*, *Order Receipts*, *Promotions*, *Social*) with **Outlier Shields** that hold back threads, attachments on bulk buckets, labeled mail, and dispute/refund/warranty notices — plus 1-click per-sender pull-out inside **Inspect**.
 - **Thumb Through & Pull Out Outliers** — Flip through any stack (`←` / `→` or **Inspect**) to catch that one warranty invoice hiding inside 27 shipping notices, hit **Pull out** (`E`) to set it aside for individual review, and file the rest in one breath.

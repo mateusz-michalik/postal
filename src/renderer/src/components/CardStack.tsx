@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { animate, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion'
 import {
+  AtSign,
   Building2,
   ChevronDown,
   ChevronLeft,
@@ -109,6 +110,7 @@ export function CardStack({
   const isThread = Boolean(stack.isThread && isMulti)
   const isSmartGroup = stack.groupKind === 'smart' && isMulti
   const isBrandGroup = stack.groupKind === 'brand' && isMulti
+  const isFromGroup = stack.groupKind === 'sender' && !stack.isSenderExpanded && isMulti
   const isMultiSender = Boolean(stack.senderBreakdown && stack.senderBreakdown.length > 1)
   const isFlying = flyingOut?.stackId === stack.id
 
@@ -240,7 +242,10 @@ export function CardStack({
   if (!currentEmail) return null
 
   const avatarBg = hashColor(currentEmail.fromEmail)
-  const canExpandSender = !stack.isSenderExpanded && senderTotalCount > stack.emails.length
+  const canExpandSender =
+    !stack.isSenderExpanded &&
+    stack.groupKind !== 'sender' &&
+    senderTotalCount > stack.emails.length
 
   return (
     <div className="relative flex w-full max-w-[650px] flex-col items-center">
@@ -324,6 +329,11 @@ export function CardStack({
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-600/12 px-2.5 py-0.5 text-xs font-semibold text-teal-800 dark:bg-teal-500/20 dark:text-teal-300">
                     <Building2 className="h-3.5 w-3.5" />
                     {stack.groupBadgeLabel || stack.fromName} · {stack.emails.length}
+                  </span>
+                ) : isFromGroup ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-600/12 px-2.5 py-0.5 text-xs font-semibold text-sky-800 dark:bg-sky-500/20 dark:text-sky-300">
+                    <AtSign className="h-3.5 w-3.5" />
+                    {stack.emails.length} from {stack.groupBadgeLabel || stack.fromName}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D95D39]/12 px-2.5 py-0.5 text-xs font-semibold text-[#C24A27] dark:bg-[#D95D39]/20 dark:text-[#F28C6E]">

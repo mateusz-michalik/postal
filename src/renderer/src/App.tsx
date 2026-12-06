@@ -42,7 +42,9 @@ export function App() {
   const [clusterMode, setClusterMode] = useState<ClusterMode>(() => {
     try {
       const saved = window.localStorage.getItem('postal_cluster_mode')
-      if (saved === 'strict' || saved === 'brand' || saved === 'smart') return saved
+      if (saved === 'strict' || saved === 'sender' || saved === 'brand' || saved === 'smart') {
+        return saved
+      }
     } catch {
       // ignore
     }
@@ -465,10 +467,16 @@ export function App() {
       const label =
         nextMode === 'strict'
           ? 'Strict grouping — exact sender + subject'
-          : nextMode === 'brand'
-            ? 'Brand grouping — root domain (promos split)'
-            : 'Smart grouping — cross-vendor intents with Outlier Shields'
-      showToast(label, nextMode === 'smart' ? '#8B5CF6' : '#A8A29E', false)
+          : nextMode === 'sender'
+            ? 'From grouping — all emails from the exact same sender address'
+            : nextMode === 'brand'
+              ? 'Brand grouping — root domain (promos split)'
+              : 'Smart grouping — cross-vendor intents with Outlier Shields'
+      showToast(
+        label,
+        nextMode === 'smart' ? '#8B5CF6' : nextMode === 'sender' ? '#0284C7' : '#A8A29E',
+        false
+      )
     },
     [showToast]
   )

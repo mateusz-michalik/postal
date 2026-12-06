@@ -208,4 +208,22 @@ describe('buildEmailStacks', () => {
     // The camping thread should NOT remain orphaned as a separate thread stack
     expect(stacks.find((s) => s.id === 'thread::thread_demo_camping')).toBeUndefined()
   })
+
+  it('in From (sender) mode, groups all emails from the exact same email address regardless of subject', () => {
+    const emails = createDemoEmails()
+    const stacks = buildEmailStacks(emails, { sortOrder: 'largest', clusterMode: 'sender' })
+
+    // All 10 MegaDeals promos with completely different subjects collapse into ONE stack
+    const megaDeals = stacks.find((s) => s.id === 'from::deals@megadeals.example.com')
+    expect(megaDeals).toBeDefined()
+    expect(megaDeals?.groupKind).toBe('sender')
+    expect(megaDeals?.emails.length).toBe(10)
+
+    // Amazon shipping (ship-confirm@amazon.com.au) and Amazon promos (deals@amazon.com.au)
+    // remain distinct because they have different exact From addresses
+    const amazonShip = stacks.find((s) => s.id === 'from::ship-confirm@amazon.com.au')
+    const amazonDeals = stacks.find((s) => s.id === 'from::deals@amazon.com.au')
+    expect(amazonShip?.emails.length).toBe(28)
+    expect(amazonDeals?.emails.length).toBe(4)
+  })
 })

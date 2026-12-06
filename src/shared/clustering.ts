@@ -407,6 +407,21 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
             isThread: false
           })
         }
+      } else if (clusterMode === 'sender') {
+        const primarySender = normalizeSenderKey(orderedThread[0].fromEmail)
+        const key = `from::${primarySender}`
+        const existing = buckets.get(key)
+        if (existing) {
+          existing.emails.push(...threadEmails)
+        } else {
+          buckets.set(key, {
+            emails: [...threadEmails],
+            groupKind: 'sender',
+            groupBadgeLabel: orderedThread[0].fromName || primarySender,
+            isSenderExpanded: false,
+            isThread: false
+          })
+        }
       } else {
         buckets.set(`thread::${threadId}`, {
           emails: [...threadEmails],
@@ -436,6 +451,16 @@ export function buildEmailStacks(emails: EmailMessage[], options: BuildStacksOpt
       pushToBucket(`sender::${senderKey}`, [email], {
         groupKind: 'sender',
         isSenderExpanded: true,
+        isThread: false
+      })
+      continue
+    }
+
+    if (clusterMode === 'sender') {
+      pushToBucket(`from::${senderKey}`, [email], {
+        groupKind: 'sender',
+        groupBadgeLabel: email.fromName || senderKey,
+        isSenderExpanded: false,
         isThread: false
       })
       continue
