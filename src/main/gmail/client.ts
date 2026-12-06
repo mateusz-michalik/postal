@@ -115,9 +115,23 @@ export function extractAttachments(payload?: GmailPayloadPart): EmailAttachment[
 }
 
 export class GmailClient {
+  private nextSlotAt = 0
+
   constructor(private auth: GmailAuthManager) {}
 
+  /** Smooth pacer (~38 req/s) to stay safely under Gmail's 250 quota-units/sec (50 gets/sec) limit */
+  private async paceRequest(minSpacingMs = 26): Promise<void> {
+    const now = Date.now()
+    const waitUntil = Math.max(now, this.nextSlotAt)
+    this.nextSlotAt = waitUntil + minSpacingMs
+    const delay = waitUntil - now
+    if (delay > 0) {
+      await new Promise((r) => setTimeout(r, delay))
+    }
+  }
+
   private async request<T>(path: string, init?: RequestInit, attempt = 0): Promise<T> {
+    await this.paceRequest()
     const token = await this.auth.getValidAccessToken()
     const res = await fetch(`${GMAIL_API_BASE}${path}`, {
       ...init,
@@ -129,8 +143,12 @@ export class GmailClient {
     })
 
     if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
-      if (attempt < 5) {
-        const backoffMs = Math.min(8000, 400 * Math.pow(2, attempt) + Math.random() * 250)
+      if (attempt < 8) {
+        const retryAfterSec = Number(res.headers.get('retry-after') || 0)
+        const backoffMs =
+          retryAfterSec > 0
+            ? retryAfterSec * 1000 + Math.random() * 300
+            : Math.min(15000, 600 * Math.pow(2, attempt) + Math.random() * 400)
         await new Promise((r) => setTimeout(r, backoffMs))
         return this.request<T>(path, init, attempt + 1)
       }
@@ -138,6 +156,12 @@ export class GmailClient {
 
     if (!res.ok) {
       const body = await res.text()
+      // Gmail also reports per-user quota bursts via HTTP 403 rateLimitExceeded
+      if (res.status === 403 && /rateLimitExceeded|userRateLimitExceeded/i.test(body) && attempt < 8) {
+        const backoffMs = Math.min(15000, 800 * Math.pow(2, attempt) + Math.random() * 400)
+        await new Promise((r) => setTimeout(r, backoffMs))
+        return this.request<T>(path, init, attempt + 1)
+      }
       throw new Error(`Gmail API ${res.status}: ${body.slice(0, 240)}`)
     }
 

@@ -123,20 +123,23 @@ export class GmailSyncEngine {
       this.phase = missingIds.length > 0 ? 'downloading' : 'idle'
       this.emitStatus()
 
-      // 3. Download ONLY missing/new message metadata (persisting every 60 to SQLite for resume safety,
-      //    and publishing one clean snapshot to the UI once complete so stacks are always 100% complete).
+      // 3. Download ONLY missing/new message metadata (paced safely below Gmail's 250 units/s quota,
+      //    persisting every 120 to SQLite for crash/restart durability, and publishing one clean snapshot
+      //    once complete so stacks are always 100% complete).
       const batchBuffer: EmailMessage[] = []
-      await this.client.runWithConcurrency(missingIds, 18, async (id) => {
+      await this.client.runWithConcurrency(missingIds, 10, async (id) => {
         const msg = await this.client.fetchMessageMetadata(id)
         if (msg) {
           batchBuffer.push(msg)
+          this.syncedCount++
         }
-        this.syncedCount++
         this.newFetched++
 
-        if (batchBuffer.length >= 60) {
+        if (batchBuffer.length >= 120) {
           const toSave = batchBuffer.splice(0, batchBuffer.length)
           this.store.upsertEmails(toSave)
+          this.emitStatus()
+        } else if (this.newFetched % 30 === 0) {
           this.emitStatus()
         }
       })
