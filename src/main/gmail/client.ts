@@ -655,31 +655,62 @@ export class GmailClient {
     return body || decodeHtmlEntities(msg.snippet || '')
   }
 
+  private isNotFoundError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err)
+    return /Gmail API 404\b/i.test(msg)
+  }
+
   async batchModify(ids: string[], addLabelIds: string[], removeLabelIds: string[]): Promise<void> {
     if (ids.length === 0) return
     // Gmail batchModify supports up to 1000 IDs per request
     for (let i = 0; i < ids.length; i += 1000) {
       const chunk = ids.slice(i, i + 1000)
-      await this.request('/messages/batchModify', {
-        method: 'POST',
-        body: JSON.stringify({
-          ids: chunk,
-          addLabelIds,
-          removeLabelIds
+      try {
+        await this.request('/messages/batchModify', {
+          method: 'POST',
+          body: JSON.stringify({
+            ids: chunk,
+            addLabelIds,
+            removeLabelIds
+          })
         })
-      })
+      } catch (err) {
+        if (!this.isNotFoundError(err)) throw err
+        // If even one message ID in the batch was already deleted in Gmail, batchModify returns 404.
+        // Fall back to modifying each ID individually and skip any stale 404 message IDs.
+        if (chunk.length === 1) continue
+        await this.runWithConcurrency(chunk, 8, async (id) => {
+          try {
+            await this.request(`/messages/${encodeURIComponent(id)}/modify`, {
+              method: 'POST',
+              body: JSON.stringify({ addLabelIds, removeLabelIds })
+            })
+          } catch (innerErr) {
+            if (!this.isNotFoundError(innerErr)) throw innerErr
+          }
+        })
+      }
     }
   }
 
   async trashMessages(ids: string[]): Promise<void> {
-    await this.runWithConcurrency(ids, 12, async (id) => {
-      await this.request(`/messages/${encodeURIComponent(id)}/trash`, { method: 'POST' })
+    await this.runWithConcurrency(ids, 10, async (id) => {
+      try {
+        await this.request(`/messages/${encodeURIComponent(id)}/trash`, { method: 'POST' })
+      } catch (err) {
+        // Already permanently deleted in Gmail — treat as satisfied
+        if (!this.isNotFoundError(err)) throw err
+      }
     })
   }
 
   async untrashMessages(ids: string[]): Promise<void> {
-    await this.runWithConcurrency(ids, 12, async (id) => {
-      await this.request(`/messages/${encodeURIComponent(id)}/untrash`, { method: 'POST' })
+    await this.runWithConcurrency(ids, 10, async (id) => {
+      try {
+        await this.request(`/messages/${encodeURIComponent(id)}/untrash`, { method: 'POST' })
+      } catch (err) {
+        if (!this.isNotFoundError(err)) throw err
+      }
     })
   }
 

@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  GmailClient,
   extractInboxHistoryDelta,
   parseGmailBatchResponse
 } from '../src/main/gmail/client'
+import type { GmailAuthManager } from '../src/main/gmail/auth'
 
 describe('parseGmailBatchResponse', () => {
   it('parses multipart/mixed Gmail batch responses including response-item Content-IDs and 429s', () => {
@@ -69,5 +71,94 @@ describe('extractInboxHistoryDelta', () => {
 
     expect(delta.addedIds.sort()).toEqual(['msg_new_1', 'msg_restored'])
     expect(delta.removedIds.sort()).toEqual(['msg_deleted_phone', 'msg_ephemeral'])
+  })
+})
+
+describe('GmailClient 404 resilience', () => {
+  const fakeAuth = {
+    getValidAccessToken: async () => 'test-token'
+  } as unknown as GmailAuthManager
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('falls back to per-message modify on batchModify 404 and skips stale IDs', async () => {
+    const modifiedIds: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/messages/batchModify')) {
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: 'Requested entity was not found.' } }),
+          { status: 404 }
+        )
+      }
+      if (url.endsWith('/messages/stale_id/modify')) {
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: 'Requested entity was not found.' } }),
+          { status: 404 }
+        )
+      }
+      const match = url.match(/\/messages\/([^/]+)\/modify$/)
+      if (match) {
+        modifiedIds.push(match[1])
+        return new Response(JSON.stringify({ id: match[1] }), { status: 200 })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const client = new GmailClient(fakeAuth)
+    await client.batchModify(['valid_1', 'stale_id', 'valid_2'], ['Label_1'], ['INBOX'])
+
+    expect(modifiedIds.sort()).toEqual(['valid_1', 'valid_2'])
+  })
+
+  it('silently skips a single stale 404 message ID in batchModify', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: { code: 404, message: 'Requested entity was not found.' } }),
+        { status: 404 }
+      )
+    )
+
+    const client = new GmailClient(fakeAuth)
+    await expect(client.batchModify(['stale_only'], ['Label_1'], ['INBOX'])).resolves.toBeUndefined()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips 404 IDs in trashMessages while still trashing valid IDs', async () => {
+    const trashed: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/messages/gone_1/trash')) {
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: 'Requested entity was not found.' } }),
+          { status: 404 }
+        )
+      }
+      const match = url.match(/\/messages\/([^/]+)\/trash$/)
+      if (match) {
+        trashed.push(match[1])
+        return new Response(JSON.stringify({ id: match[1] }), { status: 200 })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const client = new GmailClient(fakeAuth)
+    await client.trashMessages(['gone_1', 'keep_trash_1'])
+    expect(trashed).toEqual(['keep_trash_1'])
+  })
+
+  it('rethrows non-404 errors in batchModify so failures are not swallowed', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ error: { code: 403, message: 'Forbidden' } }), {
+        status: 403
+      })
+    )
+
+    const client = new GmailClient(fakeAuth)
+    await expect(client.batchModify(['m1', 'm2'], ['Label_1'], ['INBOX'])).rejects.toThrow(
+      /Gmail API 403/
+    )
   })
 })

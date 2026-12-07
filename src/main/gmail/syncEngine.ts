@@ -272,11 +272,16 @@ export class GmailSyncEngine {
     }
   }
 
+  private isPermanentClientError(message: string): boolean {
+    return /Gmail API (400|404)\b/i.test(message)
+  }
+
   async flushMutationQueue(): Promise<void> {
     if (this.isFlushingQueue || !this.auth.isSignedIn()) return
     this.isFlushingQueue = true
     this.emitStatus()
 
+    let mutated = false
     try {
       while (true) {
         const pending = this.store.getPendingMutations()
@@ -296,17 +301,31 @@ export class GmailSyncEngine {
           }
 
           this.store.completeMutation(job.id)
+          mutated = true
           this.lastError = undefined
           this.emitStatus()
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
+          if (this.isPermanentClientError(message) && job.attempts >= 2) {
+            // Avoid permanent head-of-line blocking from a deleted label or unrecoverable 400/404 job
+            console.warn(`Dropping unrecoverable Gmail mutation #${job.id} after retries: ${message}`)
+            this.store.completeMutation(job.id)
+            mutated = true
+            this.lastError = undefined
+            this.emitStatus()
+            continue
+          }
           this.store.failMutation(job.id, message)
+          mutated = true
           this.lastError = `Sync retry queued: ${message}`
           this.emitStatus()
           break
         }
       }
     } finally {
+      if (mutated) {
+        this.store.flushSync()
+      }
       this.isFlushingQueue = false
       this.emitStatus()
     }
