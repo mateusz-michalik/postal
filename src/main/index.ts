@@ -419,8 +419,20 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('postal:connectGmail', async () => {
     try {
+      const prevEmail = auth.getAccountEmail()
       const { accountEmail } = await auth.signIn()
+      if (prevEmail && prevEmail.toLowerCase() !== accountEmail.toLowerCase()) {
+        // Switching to a different Gmail account: clear previous account's local cache
+        store.clearMailData()
+        store.deleteKv('gmail_history_id')
+        store.deleteKv('gmail_full_sync_complete')
+        store.deleteKv('gmail_last_synced_at')
+        store.deleteKv('gmail_initial_inbox_count')
+        gmailUndoStack = []
+        gmailProcessedCount = 0
+      }
       currentMode = 'gmail'
+      syncEngine.clearAuthError()
       void syncEngine.syncInbox()
       sendToRenderer('postal:snapshotUpdated', buildSnapshot())
       return { ok: true, accountEmail }

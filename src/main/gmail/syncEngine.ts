@@ -1,6 +1,6 @@
 import type { EmailMessage, SyncStatus } from '@shared/types'
 import type { LocalStore } from '../store'
-import type { GmailAuthManager } from './auth'
+import { type GmailAuthManager, isAuthExpiredError } from './auth'
 import { GmailClient } from './client'
 
 const KV_HISTORY_ID = 'gmail_history_id'
@@ -25,6 +25,7 @@ export class GmailSyncEngine {
   private emailsPerSec = 0
   private lastSyncedAt: number | undefined
   private lastError: string | undefined
+  private needsReauth = false
 
   constructor(
     private store: LocalStore,
@@ -42,13 +43,19 @@ export class GmailSyncEngine {
     return this.client
   }
 
+  clearAuthError(): void {
+    this.needsReauth = false
+    this.lastError = undefined
+    this.emitStatus()
+  }
+
   getStatus(): SyncStatus {
     const cachedCount = this.store.getAllInboxEmails().length
     return {
       mode: 'gmail',
       connected: this.auth.isSignedIn(),
       accountEmail: this.auth.getAccountEmail(),
-      state: this.isSyncing ? 'syncing' : this.lastError ? 'error' : 'idle',
+      state: this.isSyncing ? 'syncing' : this.lastError || this.needsReauth ? 'error' : 'idle',
       phase: this.isSyncing
         ? this.phase
         : this.isFlushingQueue || this.store.countPendingMutations() > 0
@@ -62,7 +69,8 @@ export class GmailSyncEngine {
       emailsPerSec: this.emailsPerSec,
       pendingMutations: this.store.countPendingMutations(),
       lastSyncedAt: this.lastSyncedAt,
-      errorMessage: this.lastError
+      errorMessage: this.lastError,
+      needsReauth: this.needsReauth
     }
   }
 
@@ -74,6 +82,7 @@ export class GmailSyncEngine {
     if (this.isSyncing || !this.auth.isSignedIn()) return
     this.isSyncing = true
     this.lastError = undefined
+    this.needsReauth = false
     this.phase = 'listing'
     this.totalInbox = 0
     this.newTotal = 0
@@ -267,7 +276,9 @@ export class GmailSyncEngine {
       this.isSyncing = false
       this.phase = 'idle'
       this.emailsPerSec = 0
-      this.lastError = err instanceof Error ? err.message : String(err)
+      const message = err instanceof Error ? err.message : String(err)
+      this.needsReauth = isAuthExpiredError(err)
+      this.lastError = message
       this.emitStatus()
     }
   }
@@ -302,10 +313,17 @@ export class GmailSyncEngine {
 
           this.store.completeMutation(job.id)
           mutated = true
+          this.needsReauth = false
           this.lastError = undefined
           this.emitStatus()
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
+          if (isAuthExpiredError(err)) {
+            this.needsReauth = true
+            this.lastError = message
+            this.emitStatus()
+            break
+          }
           if (this.isPermanentClientError(message) && job.attempts >= 2) {
             // Avoid permanent head-of-line blocking from a deleted label or unrecoverable 400/404 job
             console.warn(`Dropping unrecoverable Gmail mutation #${job.id} after retries: ${message}`)

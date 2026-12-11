@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, FileJson, LogOut, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileJson,
+  KeyRound,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  X
+} from 'lucide-react'
 import type { SyncStatus } from '@shared/types'
 import postalIcon from '../assets/postal-icon.png'
 
@@ -86,6 +95,13 @@ export function GmailConnectModal({
   }
 
   const isGmailConnected = syncStatus.mode === 'gmail' && syncStatus.connected
+  const needsReauth = Boolean(
+    syncStatus.needsReauth ||
+      (syncStatus.errorMessage &&
+        /invalid_grant|token has been expired or revoked|gmail api 401\b/i.test(
+          syncStatus.errorMessage
+        ))
+  )
 
   return (
     <div
@@ -123,14 +139,31 @@ export function GmailConnectModal({
 
         {isGmailConnected ? (
           <div className="mt-5 space-y-4">
-            <div className="flex items-center justify-between rounded-2xl border border-emerald-500/25 bg-emerald-50/70 p-4 dark:bg-emerald-950/30">
-              <div className="flex items-center gap-3">
-                <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-                <div>
-                  <div className="text-sm font-semibold text-stone-900 dark:text-stone-100">
-                    {syncStatus.accountEmail}
+            <div
+              className={`rounded-2xl border p-4 ${
+                needsReauth
+                  ? 'border-amber-500/35 bg-amber-50/75 dark:bg-amber-950/30'
+                  : 'border-emerald-500/25 bg-emerald-50/70 dark:bg-emerald-950/30'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                {needsReauth ? (
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">
+                      {syncStatus.accountEmail}
+                    </span>
+                    {needsReauth && (
+                      <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        Session expired
+                      </span>
+                    )}
                   </div>
-                  <div className="text-xs text-stone-500 dark:text-stone-400">
+                  <div className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
                     {syncStatus.syncedCount.toLocaleString()} inbox emails cached locally ·{' '}
                     {syncStatus.pendingMutations} pending Gmail updates
                     {syncStatus.lastSyncedAt && (
@@ -141,10 +174,29 @@ export function GmailConnectModal({
                   </div>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+
+              <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-black/6 pt-3 dark:border-white/8">
                 <button
                   type="button"
-                  disabled={syncStatus.state === 'syncing'}
+                  disabled={busy}
+                  onClick={() => void handleSignIn()}
+                  className={
+                    needsReauth
+                      ? 'inline-flex items-center gap-1.5 rounded-xl bg-[#D95D39] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#C24A27] disabled:opacity-50'
+                      : 'inline-flex items-center gap-1.5 rounded-xl border border-stone-900/12 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-100 disabled:opacity-40 dark:border-white/12 dark:bg-zinc-900 dark:text-stone-200 dark:hover:bg-zinc-800'
+                  }
+                  title="Re-authorize with Google without losing your local email cache or pending updates"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  {busy
+                    ? 'Waiting for Google...'
+                    : needsReauth
+                      ? 'Sign in again with Google'
+                      : 'Refresh sign-in'}
+                </button>
+                <button
+                  type="button"
+                  disabled={syncStatus.state === 'syncing' || needsReauth || busy}
                   onClick={() => {
                     void window.postal.triggerSync(true)
                     onClose()
@@ -157,22 +209,51 @@ export function GmailConnectModal({
                 </button>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={async () => {
                     await onDisconnect()
                     onClose()
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:bg-zinc-900 dark:text-rose-400"
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-40 dark:bg-zinc-900 dark:text-rose-400 dark:hover:bg-rose-950/30"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   Disconnect
                 </button>
               </div>
             </div>
-            {syncStatus.errorMessage && (
-              <div className="rounded-2xl border border-rose-500/25 bg-rose-50/80 p-3.5 text-xs leading-relaxed break-words text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
-                <div className="font-semibold">Last sync error</div>
-                <div className="mt-1">{syncStatus.errorMessage}</div>
+
+            {needsReauth ? (
+              <div className="rounded-2xl border border-amber-500/25 bg-amber-50/70 p-3.5 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/35 dark:text-amber-200">
+                <div className="font-semibold">Your Google sign-in token expired</div>
+                <p className="mt-1 opacity-90">
+                  Click <strong>Sign in again with Google</strong> above to mint a fresh token. Your{' '}
+                  {syncStatus.syncedCount.toLocaleString()} cached emails and pending updates stay
+                  intact — no re-download needed.
+                </p>
+                <p className="mt-2 text-[11px] opacity-75">
+                  Tip: Google Cloud OAuth apps in <strong>Testing</strong> status expire tokens
+                  every 7 days. Switching Publishing Status to <strong>In production</strong> in
+                  Google Cloud Console (Audience / OAuth consent screen) avoids weekly re-sign-ins.
+                </p>
               </div>
+            ) : (
+              syncStatus.errorMessage && (
+                <div className="rounded-2xl border border-rose-500/25 bg-rose-50/80 p-3.5 text-xs leading-relaxed break-words text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                  <div className="font-semibold">Last sync error</div>
+                  <div className="mt-1">{syncStatus.errorMessage}</div>
+                </div>
+              )
+            )}
+
+            {info && (
+              <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                {info}
+              </p>
+            )}
+            {error && (
+              <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                {error}
+              </p>
             )}
           </div>
         ) : (

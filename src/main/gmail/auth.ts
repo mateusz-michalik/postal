@@ -50,7 +50,21 @@ function base64Url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+/**
+ * Returns true when an error indicates the Google OAuth refresh token has expired or been revoked
+ * (e.g. Google Cloud apps in "Testing" status expire refresh tokens after 7 days) and requires
+ * interactive re-sign-in.
+ */
+export function isAuthExpiredError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /invalid_grant|token has been expired or revoked|not signed in to gmail|gmail api 401\b|gmail history api 401\b/i.test(
+    msg
+  )
+}
+
 export class GmailAuthManager {
+  private refreshInFlight: Promise<string> | null = null
+
   constructor(private store: LocalStore) {}
 
   getOAuthConfig(): OAuthClientConfig | null {
@@ -107,10 +121,12 @@ export class GmailAuthManager {
     const codeChallenge = base64Url(crypto.createHash('sha256').update(codeVerifier).digest())
     const state = base64Url(crypto.randomBytes(16))
 
+    const existingEmail = this.getAccountEmail()
     const { code, redirectUri } = await this.waitForLoopbackAuthCode({
       clientId: config.clientId,
       codeChallenge,
-      state
+      state,
+      loginHint: existingEmail && existingEmail.includes('@') ? existingEmail : undefined
     })
 
     const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
@@ -152,60 +168,83 @@ export class GmailAuthManager {
     const profileRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
       headers: { Authorization: `Bearer ${stored.accessToken}` }
     })
-    let accountEmail = 'Connected Gmail'
+    let accountEmail = existingEmail || 'Connected Gmail'
     if (profileRes.ok) {
       const profile = (await profileRes.json()) as { emailAddress?: string }
       if (profile.emailAddress) accountEmail = profile.emailAddress
     }
 
     this.store.setKv(KV_ACCOUNT_EMAIL, accountEmail)
+    this.store.flushSync()
     return { accountEmail }
   }
 
   /**
    * Returns a valid access token, automatically refreshing via refresh_token when near expiry.
+   * Concurrent callers share a single in-flight refresh request.
    */
-  async getValidAccessToken(): Promise<string> {
+  async getValidAccessToken(forceRefresh = false): Promise<string> {
     const config = this.getOAuthConfig()
     const tokens = decryptJson<StoredTokens>(this.store.getKv(KV_TOKENS))
     if (!config || !tokens?.refreshToken) {
       throw new Error('Not signed in to Gmail')
     }
 
-    if (Date.now() < tokens.expiresAt && tokens.accessToken) {
+    if (!forceRefresh && Date.now() < tokens.expiresAt && tokens.accessToken) {
       return tokens.accessToken
     }
 
-    const res = await fetch(GOOGLE_TOKEN_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: config.clientId,
-        client_secret: config.clientSecret,
-        refresh_token: tokens.refreshToken,
-        grant_type: 'refresh_token'
+    if (this.refreshInFlight) {
+      return this.refreshInFlight
+    }
+
+    const refreshPromise = (async () => {
+      const res = await fetch(GOOGLE_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: config.clientId,
+          client_secret: config.clientSecret,
+          refresh_token: tokens.refreshToken,
+          grant_type: 'refresh_token'
+        })
       })
-    })
 
-    if (!res.ok) {
-      const detail = await res.text()
-      throw new Error(`Failed to refresh Gmail token (${res.status}): ${detail}`)
-    }
+      if (!res.ok) {
+        const detail = await res.text()
+        throw new Error(`Failed to refresh Gmail token (${res.status}): ${detail}`)
+      }
 
-    const refreshed = (await res.json()) as { access_token: string; expires_in: number }
-    const updated: StoredTokens = {
-      accessToken: refreshed.access_token,
-      refreshToken: tokens.refreshToken,
-      expiresAt: Date.now() + (refreshed.expires_in - 60) * 1000
+      const refreshed = (await res.json()) as {
+        access_token: string
+        refresh_token?: string
+        expires_in: number
+      }
+      const updated: StoredTokens = {
+        accessToken: refreshed.access_token,
+        refreshToken: refreshed.refresh_token || tokens.refreshToken,
+        expiresAt: Date.now() + (refreshed.expires_in - 60) * 1000
+      }
+      this.store.setKv(KV_TOKENS, encryptJson(updated))
+      this.store.flushSync()
+      return updated.accessToken
+    })()
+
+    this.refreshInFlight = refreshPromise
+    try {
+      return await refreshPromise
+    } finally {
+      if (this.refreshInFlight === refreshPromise) {
+        this.refreshInFlight = null
+      }
     }
-    this.store.setKv(KV_TOKENS, encryptJson(updated))
-    return updated.accessToken
   }
 
   private waitForLoopbackAuthCode(params: {
     clientId: string
     codeChallenge: string
     state: string
+    loginHint?: string
   }): Promise<{ code: string; redirectUri: string }> {
     return new Promise((resolve, reject) => {
       let settled = false
@@ -265,6 +304,9 @@ export class GmailAuthManager {
         authUrl.searchParams.set('code_challenge', params.codeChallenge)
         authUrl.searchParams.set('code_challenge_method', 'S256')
         authUrl.searchParams.set('state', params.state)
+        if (params.loginHint) {
+          authUrl.searchParams.set('login_hint', params.loginHint)
+        }
 
         shell.openExternal(authUrl.toString()).catch((err) => {
           if (!settled) {

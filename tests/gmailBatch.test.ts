@@ -4,7 +4,7 @@ import {
   extractInboxHistoryDelta,
   parseGmailBatchResponse
 } from '../src/main/gmail/client'
-import type { GmailAuthManager } from '../src/main/gmail/auth'
+import { type GmailAuthManager, isAuthExpiredError } from '../src/main/gmail/auth'
 
 describe('parseGmailBatchResponse', () => {
   it('parses multipart/mixed Gmail batch responses including response-item Content-IDs and 429s', () => {
@@ -160,5 +160,48 @@ describe('GmailClient 404 resilience', () => {
     await expect(client.batchModify(['m1', 'm2'], ['Label_1'], ['INBOX'])).rejects.toThrow(
       /Gmail API 403/
     )
+  })
+
+  it('automatically forces a token refresh and retries once on HTTP 401', async () => {
+    const getValidAccessToken = vi
+      .fn<(force?: boolean) => Promise<string>>()
+      .mockResolvedValueOnce('stale-token')
+      .mockResolvedValueOnce('fresh-token')
+      .mockResolvedValueOnce('fresh-token')
+
+    const authStub = { getValidAccessToken } as unknown as GmailAuthManager
+    let callCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      callCount++
+      if (callCount === 1) {
+        return new Response(JSON.stringify({ error: { code: 401, message: 'Unauthorized' } }), {
+          status: 401
+        })
+      }
+      return new Response(JSON.stringify({ labels: [] }), { status: 200 })
+    })
+
+    const client = new GmailClient(authStub)
+    const labels = await client.listLabels()
+    expect(labels).toEqual([])
+    expect(getValidAccessToken).toHaveBeenCalledWith(true)
+    expect(callCount).toBe(2)
+  })
+})
+
+describe('isAuthExpiredError', () => {
+  it('detects Google invalid_grant and 401 auth errors without false positives', () => {
+    expect(
+      isAuthExpiredError(
+        new Error(
+          'Failed to refresh Gmail token (400): { "error": "invalid_grant", "error_description": "Token has been expired or revoked." }'
+        )
+      )
+    ).toBe(true)
+    expect(isAuthExpiredError(new Error('Gmail API 401: Invalid Credentials'))).toBe(true)
+    expect(isAuthExpiredError(new Error('Gmail API 404: Requested entity was not found.'))).toBe(
+      false
+    )
+    expect(isAuthExpiredError(new Error('Gmail API 429: Rate Limit Exceeded'))).toBe(false)
   })
 })

@@ -144,6 +144,8 @@ export interface SyncStatus {
   pendingMutations: number
   lastSyncedAt?: number
   errorMessage?: string
+  /** True when Google OAuth refresh token has expired or been revoked and interactive re-sign-in is required */
+  needsReauth?: boolean
 }
 
 export type WhisperState =

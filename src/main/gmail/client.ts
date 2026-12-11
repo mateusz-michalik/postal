@@ -309,6 +309,11 @@ export class GmailClient {
       }
     })
 
+    if (res.status === 401 && attempt === 0) {
+      await this.auth.getValidAccessToken(true)
+      return this.request<T>(path, init, attempt + 1)
+    }
+
     if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
       if (attempt < 8) {
         const retryAfterSec = Number(res.headers.get('retry-after') || 0)
@@ -467,10 +472,17 @@ export class GmailClient {
       if (pageToken) params.set('pageToken', pageToken)
 
       await this.paceRequest()
-      const token = await this.auth.getValidAccessToken()
-      const res = await fetch(`${GMAIL_API_BASE}/history?${params.toString()}`, {
+      let token = await this.auth.getValidAccessToken()
+      let res = await fetch(`${GMAIL_API_BASE}/history?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` }
       })
+
+      if (res.status === 401) {
+        token = await this.auth.getValidAccessToken(true)
+        res = await fetch(`${GMAIL_API_BASE}/history?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+      }
 
       if (res.status === 404) {
         return { expired: true, addedIds: [], removedIds: [] }
@@ -567,6 +579,11 @@ export class GmailClient {
       },
       body: payload
     })
+
+    if (res.status === 401 && attempt === 0) {
+      await this.auth.getValidAccessToken(true)
+      return this.fetchMetadataBatch(ids, attachmentIdSet, attempt + 1)
+    }
 
     if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
       if (attempt < 6) {

@@ -251,45 +251,70 @@ export function TopBar({
           </>
         ) : (
           <>
-            <button
-              type="button"
-              onClick={onOpenGmailModal}
-              className="inline-flex items-center gap-1.5 rounded-full border border-stone-900/10 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50 dark:border-white/10 dark:bg-zinc-800 dark:text-stone-200 dark:hover:bg-zinc-700"
-              title={syncStatus.errorMessage || 'Gmail connection settings'}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  syncStatus.state === 'error'
-                    ? 'bg-red-500'
-                    : syncStatus.state === 'syncing' || syncStatus.pendingMutations > 0
-                      ? 'animate-pulse bg-amber-500'
-                      : 'bg-emerald-500'
-                }`}
-              />
-              <span className="max-w-[185px] truncate">
-                {syncStatus.state === 'syncing'
-                  ? syncStatus.phase === 'flushing'
-                    ? `Saving to Gmail (${syncStatus.pendingMutations})...`
-                    : syncStatus.phase === 'downloading' && (syncStatus.newTotal ?? 0) > 0
-                      ? `Fetching ${(syncStatus.newFetched ?? 0).toLocaleString()}/${(syncStatus.newTotal ?? 0).toLocaleString()} new`
-                      : syncStatus.totalInbox > 0
-                        ? `Checking Gmail (${syncStatus.totalInbox.toLocaleString()})...`
-                        : 'Checking Gmail...'
-                  : syncStatus.pendingMutations > 0
-                    ? `Saving to Gmail (${syncStatus.pendingMutations})...`
-                    : syncStatus.accountEmail || 'Gmail'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={onTriggerSync}
-              className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-200/70 hover:text-stone-800 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100"
-              title="Sync inbox with Gmail"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${syncStatus.state === 'syncing' ? 'animate-spin' : ''}`}
-              />
-            </button>
+            {(() => {
+              const needsReauth = Boolean(
+                syncStatus.needsReauth ||
+                  (syncStatus.errorMessage &&
+                    /invalid_grant|token has been expired or revoked|gmail api 401\b/i.test(
+                      syncStatus.errorMessage
+                    ))
+              )
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenGmailModal}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                      needsReauth
+                        ? 'border-amber-500/40 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950'
+                        : 'border-stone-900/10 bg-white text-stone-700 hover:bg-stone-50 dark:border-white/10 dark:bg-zinc-800 dark:text-stone-200 dark:hover:bg-zinc-700'
+                    }`}
+                    title={
+                      needsReauth
+                        ? 'Google session expired — click to sign in again without losing your local cache'
+                        : syncStatus.errorMessage || 'Gmail connection settings'
+                    }
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        needsReauth
+                          ? 'animate-pulse bg-amber-500'
+                          : syncStatus.state === 'error'
+                            ? 'bg-red-500'
+                            : syncStatus.state === 'syncing' || syncStatus.pendingMutations > 0
+                              ? 'animate-pulse bg-amber-500'
+                              : 'bg-emerald-500'
+                      }`}
+                    />
+                    <span className="max-w-[185px] truncate">
+                      {needsReauth
+                        ? 'Sign in again'
+                        : syncStatus.state === 'syncing'
+                          ? syncStatus.phase === 'flushing'
+                            ? `Saving to Gmail (${syncStatus.pendingMutations})...`
+                            : syncStatus.phase === 'downloading' && (syncStatus.newTotal ?? 0) > 0
+                              ? `Fetching ${(syncStatus.newFetched ?? 0).toLocaleString()}/${(syncStatus.newTotal ?? 0).toLocaleString()} new`
+                              : syncStatus.totalInbox > 0
+                                ? `Checking Gmail (${syncStatus.totalInbox.toLocaleString()})...`
+                                : 'Checking Gmail...'
+                          : syncStatus.pendingMutations > 0
+                            ? `Saving to Gmail (${syncStatus.pendingMutations})...`
+                            : syncStatus.accountEmail || 'Gmail'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={needsReauth ? onOpenGmailModal : onTriggerSync}
+                    className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-200/70 hover:text-stone-800 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100"
+                    title={needsReauth ? 'Sign in again to resume syncing' : 'Sync inbox with Gmail'}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${syncStatus.state === 'syncing' ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                </>
+              )
+            })()}
             <button
               type="button"
               onClick={() => onSwitchMode('demo')}
