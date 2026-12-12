@@ -8,6 +8,11 @@ files:
   - build/icon.png
   - package.json
   - node_modules/**/*
+# Pinned, hash-verified Whisper model (populated by `npm run fetch:whisper`), so packaged
+# builds never download model files at runtime.
+extraResources:
+  - from: build/whisper-models
+    to: whisper-models
 asarUnpack:
   - "**/node_modules/onnxruntime-node/**"
   - "**/node_modules/sharp/**"

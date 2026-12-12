@@ -686,9 +686,13 @@ async function onReady(): Promise<void> {
     }
   })
 
-  whisper = new LocalWhisperTranscriber(app.getPath('userData'), (state: WhisperState) => {
-    sendToRenderer('postal:whisperStatus', state)
-  })
+  whisper = new LocalWhisperTranscriber(
+    app.getPath('userData'),
+    (state: WhisperState) => {
+      sendToRenderer('postal:whisperStatus', state)
+    },
+    app.isPackaged ? path.join(process.resourcesPath, 'whisper-models') : undefined
+  )
 
   initDemoState()
 
