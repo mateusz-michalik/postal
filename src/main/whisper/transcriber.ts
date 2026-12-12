@@ -1,7 +1,8 @@
 import path from 'path'
 import type { WhisperState } from '@shared/types'
+import { ensurePinnedModel, WHISPER_MANIFEST } from './pinnedModel'
 
-const WHISPER_MODEL_ID = 'onnx-community/whisper-tiny.en'
+const WHISPER_MODEL_ID = WHISPER_MANIFEST.modelId
 
 type AsrPipeline = (
   audio: Float32Array,
@@ -16,7 +17,9 @@ export class LocalWhisperTranscriber {
 
   constructor(
     private userDataDir: string,
-    private onStateChange: (state: WhisperState) => void
+    private onStateChange: (state: WhisperState) => void,
+    /** Optional pre-verified model copy shipped with the installer. */
+    private bundledModelsRoot?: string
   ) {}
 
   getState(): WhisperState {
@@ -40,45 +43,36 @@ export class LocalWhisperTranscriber {
       try {
         this.setState({ status: 'downloading', progress: 0 })
 
-        const transformers = await import('@huggingface/transformers')
-        transformers.env.cacheDir = path.join(this.userDataDir, 'whisper-models')
-        transformers.env.allowLocalModels = true
-        transformers.env.allowRemoteModels = true
+        // Fetch (or reuse) the hash-verified copy of the pinned model revision.
+        const totalBytes = WHISPER_MANIFEST.files.reduce((sum, f) => sum + f.size, 0)
+        const fileProgress = new Map<string, number>()
+        const modelsRoot = await ensurePinnedModel({
+          bundledRoot: this.bundledModelsRoot,
+          downloadRoot: path.join(this.userDataDir, 'whisper-models'),
+          onProgress: ({ file, loaded }) => {
+            fileProgress.set(file, loaded)
+            let sum = 0
+            for (const v of fileProgress.values()) sum += v
+            this.setState({
+              status: 'downloading',
+              progress: Math.min(99, Math.round((sum / totalBytes) * 100)),
+              file
+            })
+          }
+        })
+        this.setState({ status: 'loading' })
 
-        const fileProgress = new Map<string, { loaded: number; total: number }>()
+        const transformers = await import('@huggingface/transformers')
+        // Load only the verified local files; never reach out to the Hub from here.
+        transformers.env.allowRemoteModels = false
+        transformers.env.allowLocalModels = true
+        transformers.env.localModelPath = modelsRoot + path.sep
+        transformers.env.useFSCache = false
 
         const pipe = await transformers.pipeline('automatic-speech-recognition', WHISPER_MODEL_ID, {
           dtype: 'q8',
           device: 'cpu',
-          progress_callback: (info: {
-            status?: string
-            file?: string
-            progress?: number
-            loaded?: number
-            total?: number
-          }) => {
-            if (info.status === 'progress' && info.file) {
-              if (typeof info.loaded === 'number' && typeof info.total === 'number' && info.total > 0) {
-                fileProgress.set(info.file, { loaded: info.loaded, total: info.total })
-                let sumLoaded = 0
-                let sumTotal = 0
-                for (const fp of fileProgress.values()) {
-                  sumLoaded += fp.loaded
-                  sumTotal += fp.total
-                }
-                const pct = Math.min(99, Math.round((sumLoaded / sumTotal) * 100))
-                this.setState({ status: 'downloading', progress: pct, file: info.file })
-              } else if (typeof info.progress === 'number') {
-                this.setState({
-                  status: 'downloading',
-                  progress: Math.min(99, Math.round(info.progress)),
-                  file: info.file
-                })
-              }
-            } else if (info.status === 'ready') {
-              this.setState({ status: 'loading' })
-            }
-          }
+          local_files_only: true
         })
 
         this.transcriber = pipe as unknown as AsrPipeline

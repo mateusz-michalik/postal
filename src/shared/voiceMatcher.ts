@@ -35,8 +35,14 @@ const WHISPER_HALLUCINATIONS = new Set([
   'blank audio'
 ])
 
-const BUILTIN_COMMANDS: Array<{ kind: VoiceMatchResult['kind']; phrases: string[] }> = [
-  { kind: 'trash', phrases: ['delete', 'trash', 'bin', 'rubbish', 'junk', 'spam', 'remove', 'toss', 'discard'] },
+// Trash is deliberately limited to two distinctive words and needs a near-exact match:
+// common words like "bin", "remove" or "toss" were too easy to trigger by accident.
+const BUILTIN_COMMANDS: Array<{
+  kind: VoiceMatchResult['kind']
+  phrases: string[]
+  minScore?: number
+}> = [
+  { kind: 'trash', phrases: ['delete', 'trash'], minScore: 0.9 },
   { kind: 'archive', phrases: ['archive', 'keep', 'done', 'clear'] },
   { kind: 'skip', phrases: ['skip', 'later', 'pass', 'defer'] },
   { kind: 'undo', phrases: ['undo', 'revert', 'oops', 'cancel that'] },
@@ -261,7 +267,7 @@ export function matchVoiceCommand(rawTranscript: string, folders: FolderLabel[])
       const s = scoreCandidate(normalized, phrase)
       if (s > bestPhraseScore) bestPhraseScore = s
     }
-    if (bestPhraseScore >= 0.76) {
+    if (bestPhraseScore >= (cmd.minScore ?? 0.76)) {
       candidates.push({
         score: bestPhraseScore,
         kind: cmd.kind

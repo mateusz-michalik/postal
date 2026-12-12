@@ -8,6 +8,24 @@ files:
   - build/icon.png
   - package.json
   - node_modules/**/*
+# Electron fuses, flipped in the packaged binary at build time:
+# - no ELECTRON_RUN_AS_NODE, NODE_OPTIONS/NODE_EXTRA_CA_CERTS or --inspect, so the
+#   signed-in app can't be repurposed as a generic Node runtime or debugged into;
+# - only load app code from app.asar, with embedded asar integrity validation
+#   (Windows/macOS) so a modified app.asar is refused;
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+  # The UI is served from app://postal, so file:// pages need no extra privileges.
+  grantFileProtocolExtraPrivileges: false
+# Pinned, hash-verified Whisper model (populated by `npm run fetch:whisper`), so packaged
+# builds never download model files at runtime.
+extraResources:
+  - from: build/whisper-models
+    to: whisper-models
 asarUnpack:
   - "**/node_modules/onnxruntime-node/**"
   - "**/node_modules/sharp/**"

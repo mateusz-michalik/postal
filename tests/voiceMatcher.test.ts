@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest'
+﻿import { describe, expect, it } from 'vitest'
 import { createDemoFolders } from '@shared/demoData'
 import { matchVoiceCommand } from '@shared/voiceMatcher'
+import {
+  decideVoiceTrash,
+  VOICE_TRASH_CONFIRM_THRESHOLD,
+  VOICE_TRASH_CONFIRM_WINDOW_MS
+} from '@shared/voiceSafety'
 
 const { railFolders } = createDemoFolders()
 
@@ -68,5 +73,29 @@ describe('matchVoiceCommand', () => {
     // Rejects bare "new folder" with no name or overly long rambling sentences
     expect(matchVoiceCommand('new folder', railFolders).matched).toBe(false)
     expect(matchVoiceCommand('new folder this is way too many random words here', railFolders).matched).toBe(false)
+  })
+})
+
+describe('voice trash safety', () => {
+  it('only accepts "trash" / "delete" (near-exact) as trash commands', () => {
+    for (const word of ['bin', 'rubbish', 'junk', 'spam', 'remove', 'toss', 'discard', 'fresh', 'crash']) {
+      expect(matchVoiceCommand(word, railFolders).kind, word).not.toBe('trash')
+    }
+    expect(matchVoiceCommand('Trash!', railFolders).kind).toBe('trash')
+    expect(matchVoiceCommand('delete', railFolders).kind).toBe('trash')
+  })
+
+  it('requires a second trash command for large stacks', () => {
+    const now = 1_000_000
+    expect(decideVoiceTrash(null, 's1', VOICE_TRASH_CONFIRM_THRESHOLD, now).action).toBe('execute')
+
+    const first = decideVoiceTrash(null, 's1', 37, now)
+    expect(first.action).toBe('arm')
+    expect(decideVoiceTrash(first.pending, 's1', 37, now + 2000).action).toBe('execute')
+    // Different stack or expired window re-arms instead of executing
+    expect(decideVoiceTrash(first.pending, 's2', 37, now + 2000).action).toBe('arm')
+    expect(
+      decideVoiceTrash(first.pending, 's1', 37, now + VOICE_TRASH_CONFIRM_WINDOW_MS + 1).action
+    ).toBe('arm')
   })
 })

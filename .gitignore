@@ -5,6 +5,7 @@ node_modules/
 out/
 dist/
 release/
+build/whisper-models/
 
 # Local promo video studio (kept locally for rendering; docs/postal-demo.gif is committed for README)
 promo-video/

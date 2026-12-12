@@ -1,8 +1,20 @@
 ﻿import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { pathToFileURL } from 'url'
-import { app, BrowserWindow, dialog, nativeImage, session, systemPreferences } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  nativeImage,
+  safeStorage,
+  session,
+  systemPreferences
+} from 'electron'
+import {
+  APP_INDEX_URL,
+  registerAppProtocol,
+  registerAppSchemePrivileges
+} from './appProtocol'
 import { createDemoEmails, createDemoFolders, FOLDER_COLOR_PALETTE } from '@shared/demoData'
 import type {
   AppMode,
@@ -18,6 +30,8 @@ import { LocalStore } from './store'
 import { GmailAuthManager } from './gmail/auth'
 import { GmailSyncEngine } from './gmail/syncEngine'
 import { LocalWhisperTranscriber } from './whisper/transcriber'
+import { MAX_UNDO, parseUndoStack } from './undoPersistence'
+import { CacheDecryptError, createAesGcmCodec, loadOrCreateCacheKey } from './cacheCrypto'
 import {
   assertAppMode,
   assertAudio,
@@ -62,6 +76,18 @@ function rememberBody(id: string, body: string): void {
 
 // Gmail session undo stack & counters
 let gmailUndoStack: UndoEntry[] = []
+const KV_GMAIL_UNDO = 'gmail_undo_stack'
+
+// The Gmail undo history survives restarts (Gmail keeps trashed mail ~30 days), so an
+// accidental trash can still be reversed after quitting. Demo undo stays in memory.
+function saveGmailUndo(): void {
+  if (gmailUndoStack.length === 0) store.deleteKv(KV_GMAIL_UNDO)
+  else store.setKv(KV_GMAIL_UNDO, JSON.stringify(gmailUndoStack))
+}
+
+function loadGmailUndo(): UndoEntry[] {
+  return parseUndoStack(store.getKv(KV_GMAIL_UNDO))
+}
 let gmailProcessedCount = 0
 
 function initDemoState(): void {
@@ -263,7 +289,8 @@ function applyTriageGmail(req: TriageRequest): AppSnapshot {
     targetLabelName: req.targetLabelName,
     summary
   })
-  if (gmailUndoStack.length > 50) gmailUndoStack.length = 50
+  if (gmailUndoStack.length > MAX_UNDO) gmailUndoStack.length = MAX_UNDO
+  saveGmailUndo()
 
   void syncEngine.flushMutationQueue()
   return buildSnapshot()
@@ -272,6 +299,7 @@ function applyTriageGmail(req: TriageRequest): AppSnapshot {
 function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
   const entry = gmailUndoStack.shift()
   if (!entry) return { snapshot: buildSnapshot() }
+  saveGmailUndo()
 
   // Restore local cache immediately
   for (const id of entry.emailIds) {
@@ -327,9 +355,46 @@ function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
   return { snapshot: buildSnapshot(), undone: entry }
 }
 
+/**
+ * Opens the local cache encrypted at rest. If an existing cache or its key can't be
+ * decrypted (e.g. the OS user profile or credential store changed), the unreadable files
+ * are moved aside and a fresh cache is started; the user simply re-syncs / re-signs in.
+ */
+async function openEncryptedStore(userDataDir: string): Promise<LocalStore> {
+  const keyPath = path.join(userDataDir, 'postal-cache.key')
+  const quarantine = (file: string): void => {
+    if (fs.existsSync(file)) fs.renameSync(file, `${file}.unreadable-${Date.now()}`)
+  }
+
+  let key: Buffer | null
+  try {
+    key = await loadOrCreateCacheKey(keyPath, safeStorage)
+  } catch (err) {
+    if (!(err instanceof CacheDecryptError)) throw err
+    console.warn('Postal cache key unreadable; starting a fresh cache:', err.message)
+    quarantine(keyPath)
+    quarantine(path.join(userDataDir, 'postal-cache.sqlite'))
+    key = await loadOrCreateCacheKey(keyPath, safeStorage)
+  }
+
+  const codec = key ? createAesGcmCodec(key) : null
+  let s = new LocalStore(userDataDir, codec)
+  try {
+    await s.init()
+  } catch (err) {
+    if (!(err instanceof CacheDecryptError)) throw err
+    console.warn('Postal cache unreadable; starting a fresh cache:', err.message)
+    quarantine(s.path)
+    s = new LocalStore(userDataDir, codec)
+    await s.init()
+  }
+  return s
+}
+
 async function disconnectGmail(): Promise<void> {
   currentMode = 'demo'
   gmailUndoStack = []
+  store.deleteKv(KV_GMAIL_UNDO)
   gmailProcessedCount = 0
   bodyCache.clear()
   store.deleteKv('gmail_history_id')
@@ -485,6 +550,7 @@ function registerIpcHandlers(): void {
         store.deleteKv('gmail_last_synced_at')
         store.deleteKv('gmail_initial_inbox_count')
         gmailUndoStack = []
+        store.deleteKv(KV_GMAIL_UNDO)
         gmailProcessedCount = 0
       }
       currentMode = 'gmail'
@@ -547,8 +613,9 @@ function resolveAppIconPath(): string | undefined {
 // The dev-server URL is only honored for unpackaged (development) runs, so a packaged
 // build can't be pointed at arbitrary remote content via the environment.
 const DEV_RENDERER_URL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
-const RENDERER_INDEX_PATH = path.join(__dirname, '../renderer/index.html')
-const RENDERER_INDEX_URL = pathToFileURL(RENDERER_INDEX_PATH).href
+const RENDERER_DIR = path.join(__dirname, '../renderer')
+
+registerAppSchemePrivileges()
 
 /** True only for Postal's own renderer page (ignoring hash/query). */
 function isAppUrl(rawUrl: string | undefined | null): boolean {
@@ -560,7 +627,7 @@ function isAppUrl(rawUrl: string | undefined | null): boolean {
     }
     url.hash = ''
     url.search = ''
-    return url.href === RENDERER_INDEX_URL
+    return url.href === APP_INDEX_URL
   } catch {
     return false
   }
@@ -630,7 +697,7 @@ function createWindow(): void {
   if (DEV_RENDERER_URL) {
     void mainWindow.loadURL(DEV_RENDERER_URL)
   } else {
-    void mainWindow.loadFile(RENDERER_INDEX_PATH)
+    void mainWindow.loadURL(APP_INDEX_URL)
   }
 }
 
@@ -667,12 +734,13 @@ async function onReady(): Promise<void> {
     })
   }
   hardenPermissions()
+  registerAppProtocol(RENDERER_DIR)
 
-  store = new LocalStore(app.getPath('userData'))
-  await store.init()
+  store = await openEncryptedStore(app.getPath('userData'))
 
   auth = new GmailAuthManager(store)
   await auth.load()
+  gmailUndoStack = auth.isSignedIn() ? loadGmailUndo() : []
   syncEngine = new GmailSyncEngine(store, auth, {
     onStatusChange: (status: SyncStatus) => {
       if (currentMode === 'gmail') {
@@ -686,9 +754,13 @@ async function onReady(): Promise<void> {
     }
   })
 
-  whisper = new LocalWhisperTranscriber(app.getPath('userData'), (state: WhisperState) => {
-    sendToRenderer('postal:whisperStatus', state)
-  })
+  whisper = new LocalWhisperTranscriber(
+    app.getPath('userData'),
+    (state: WhisperState) => {
+      sendToRenderer('postal:whisperStatus', state)
+    },
+    app.isPackaged ? path.join(process.resourcesPath, 'whisper-models') : undefined
+  )
 
   initDemoState()
 
