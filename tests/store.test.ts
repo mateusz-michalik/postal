@@ -1,4 +1,4 @@
-import fs from 'fs'
+﻿import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -120,6 +120,50 @@ describe('LocalStore (SQLite)', () => {
       { id: 'L3', name: 'Work', color: '#333', type: 'user', side: 'right', messageCount: 5 }
     ])
     expect(store.getLabels().map((l) => l.name)).toEqual(['Finances', 'Work'])
+    store.close()
+  })
+})
+
+describe('LocalStore data minimization', () => {
+  it('never writes email bodies to disk and purges legacy bodies', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'postal-store-'))
+    tmpDirs.push(dir)
+    const store = new LocalStore(dir)
+    await store.init()
+    const [email] = createDemoEmails()
+    store.upsertEmails([{ ...email, bodyPreview: 'SECRET-BODY-TEXT-123' }])
+    store.flushSync()
+    const file = path.join(dir, 'postal-cache.sqlite')
+    expect(fs.readFileSync(file).includes('SECRET-BODY-TEXT-123')).toBe(false)
+    expect(store.getEmailsByIds([email.id])[0].bodyPreview).toBeUndefined()
+
+    // Simulate a cache written by an older build that stored bodies.
+    ;(store as unknown as { db: { run: (sql: string, p: unknown[]) => void } }).db.run(
+      'UPDATE emails SET body_preview = ? WHERE id = ?',
+      ['LEGACY-BODY-456', email.id]
+    )
+    store.flushSync()
+    store.close()
+    expect(fs.readFileSync(file).includes('LEGACY-BODY-456')).toBe(true)
+
+    const reopened = new LocalStore(dir)
+    await reopened.init()
+    expect(fs.readFileSync(file).includes('LEGACY-BODY-456')).toBe(false)
+    reopened.close()
+  })
+
+  it('leaves no deleted mail metadata in the file after clearMailData', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'postal-store-'))
+    tmpDirs.push(dir)
+    const store = new LocalStore(dir)
+    await store.init()
+    const [email] = createDemoEmails()
+    store.upsertEmails([{ ...email, subject: 'UNIQUE-SUBJECT-789' }])
+    store.flushSync()
+    const file = path.join(dir, 'postal-cache.sqlite')
+    expect(fs.readFileSync(file).includes('UNIQUE-SUBJECT-789')).toBe(true)
+    store.clearMailData()
+    expect(fs.readFileSync(file).includes('UNIQUE-SUBJECT-789')).toBe(false)
     store.close()
   })
 })

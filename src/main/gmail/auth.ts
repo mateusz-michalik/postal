@@ -6,6 +6,7 @@ import type { LocalStore } from '../store'
 
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
+const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.modify',
   'https://www.googleapis.com/auth/userinfo.email'
@@ -143,10 +144,36 @@ export class GmailAuthManager {
     return Boolean(this.tokens?.refreshToken)
   }
 
-  disconnect(): void {
+  /**
+   * Signs out: wipes tokens locally first, then asks Google to revoke the grant so a
+   * copied refresh token stops working too. Local wipe happens even if revocation fails.
+   * Returns whether Google confirmed the revocation.
+   */
+  async disconnect(): Promise<{ revoked: boolean }> {
+    const token = this.tokens?.refreshToken || this.tokens?.accessToken
     this.tokens = null
     this.store.deleteKv(KV_TOKENS)
     this.store.deleteKv(KV_ACCOUNT_EMAIL)
+    this.store.flushSync()
+    if (!token) return { revoked: false }
+    try {
+      const res = await fetch(GOOGLE_REVOKE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }),
+        signal: AbortSignal.timeout(10_000)
+      })
+      return { revoked: res.ok }
+    } catch {
+      return { revoked: false }
+    }
+  }
+
+  /** Removes the stored OAuth client ID/secret (requires re-importing credentials.json). */
+  forgetCredentials(): void {
+    this.config = null
+    this.store.deleteKv(KV_OAUTH_CONFIG)
+    this.store.flushSync()
   }
 
   /**

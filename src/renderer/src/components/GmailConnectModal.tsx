@@ -265,9 +265,26 @@ export function GmailConnectModal({
                   1. Google Cloud Desktop OAuth Credentials
                 </span>
                 {hasConfig && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Configured
+                  <span className="inline-flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Configured
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="Delete the saved Client ID and Client Secret from this computer"
+                      onClick={async () => {
+                        await window.postal.forgetCredentials()
+                        setHasConfig(false)
+                        setClientId('')
+                        setClientSecret('')
+                        setInfo('Saved OAuth credentials deleted from this computer.')
+                      }}
+                      className="text-[11px] font-medium text-rose-600 underline-offset-2 hover:underline disabled:opacity-40 dark:text-rose-400"
+                    >
+                      Forget credentials
+                    </button>
                   </span>
                 )}
               </div>

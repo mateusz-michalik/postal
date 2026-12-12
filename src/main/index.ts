@@ -47,6 +47,19 @@ let demoInitialCount = 0
 let demoProcessedCount = 0
 let demoUndoStack: UndoEntry[] = []
 
+// Email bodies are kept in memory only (small LRU), never written to the disk cache.
+const BODY_CACHE_MAX = 100
+const bodyCache = new Map<string, string>()
+function rememberBody(id: string, body: string): void {
+  bodyCache.delete(id)
+  bodyCache.set(id, body)
+  while (bodyCache.size > BODY_CACHE_MAX) {
+    const oldest = bodyCache.keys().next().value
+    if (oldest === undefined) break
+    bodyCache.delete(oldest)
+  }
+}
+
 // Gmail session undo stack & counters
 let gmailUndoStack: UndoEntry[] = []
 let gmailProcessedCount = 0
@@ -314,6 +327,19 @@ function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
   return { snapshot: buildSnapshot(), undone: entry }
 }
 
+async function disconnectGmail(): Promise<void> {
+  currentMode = 'demo'
+  gmailUndoStack = []
+  gmailProcessedCount = 0
+  bodyCache.clear()
+  store.deleteKv('gmail_history_id')
+  store.deleteKv('gmail_full_sync_complete')
+  store.deleteKv('gmail_last_synced_at')
+  store.deleteKv('gmail_initial_inbox_count')
+  store.clearMailData()
+  await auth.disconnect() // wipes tokens locally, then revokes with Google
+}
+
 function registerIpcHandlers(): void {
   handle('postal:getSnapshot', () => buildSnapshot())
 
@@ -391,9 +417,10 @@ function registerIpcHandlers(): void {
     const cached = store.getEmailsByIds([emailId])[0]
     // Only fetch messages Postal already knows about (inbox cache), not arbitrary mailbox IDs.
     if (!cached) throw new IpcValidationError('Unknown message')
-    if (cached.bodyPreview) return cached.bodyPreview
+    const inMemory = bodyCache.get(emailId)
+    if (inMemory !== undefined) return inMemory
     const body = await syncEngine.getClient().fetchMessageBody(emailId)
-    store.updateEmailBody(emailId, body)
+    rememberBody(emailId, body)
     return body
   })
 
@@ -470,16 +497,14 @@ function registerIpcHandlers(): void {
     }
   })
 
-  handle('postal:disconnectGmail', () => {
-    auth.disconnect()
-    store.clearMailData()
-    store.deleteKv('gmail_history_id')
-    store.deleteKv('gmail_full_sync_complete')
-    store.deleteKv('gmail_last_synced_at')
-    store.deleteKv('gmail_initial_inbox_count')
-    gmailUndoStack = []
-    gmailProcessedCount = 0
-    currentMode = 'demo'
+  handle('postal:forgetCredentials', async () => {
+    if (auth.isSignedIn()) await disconnectGmail()
+    auth.forgetCredentials()
+    return { ok: true }
+  })
+
+  handle('postal:disconnectGmail', async () => {
+    await disconnectGmail()
     return buildSnapshot()
   })
 

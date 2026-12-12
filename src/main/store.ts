@@ -41,8 +41,22 @@ export class LocalStore {
       this.db = new SQL.Database()
     }
 
+    // Zero out deleted content instead of leaving it in free pages of the file.
+    this.db.run('PRAGMA secure_delete = ON')
     this.migrate()
+    this.purgePersistedBodies()
     this.flushSync()
+  }
+
+  /**
+   * Email bodies are no longer written to disk (they are fetched on demand and kept in
+   * memory only). Remove any bodies persisted by older builds and compact the file.
+   */
+  private purgePersistedBodies(): void {
+    this.db.run('UPDATE emails SET body_preview = NULL WHERE body_preview IS NOT NULL')
+    if (this.db.getRowsModified() > 0) {
+      this.db.run('VACUUM')
+    }
   }
 
   private migrate(): void {
@@ -183,7 +197,7 @@ export class LocalStore {
           m.fromEmail,
           m.subject,
           m.snippet,
-          m.bodyPreview ?? null,
+          null, // body_preview: never persisted (kept in memory only)
           m.dateIso,
           m.timestamp,
           JSON.stringify(m.labelIds),
@@ -281,11 +295,6 @@ export class LocalStore {
     this.scheduleFlush()
   }
 
-  updateEmailBody(emailId: string, bodyPreview: string): void {
-    this.db.run('UPDATE emails SET body_preview = ? WHERE id = ?', [bodyPreview, emailId])
-    this.scheduleFlush()
-  }
-
   updateEmailAttachments(emailId: string, attachments: EmailAttachment[]): void {
     this.db.run('UPDATE emails SET has_attachments = ?, attachments = ? WHERE id = ?', [
       attachments.length > 0 ? 1 : 0,
@@ -306,7 +315,9 @@ export class LocalStore {
     this.db.run('DELETE FROM emails')
     this.db.run('DELETE FROM labels')
     this.db.run('DELETE FROM mutation_queue')
-    this.scheduleFlush()
+    // Rebuild the file so no deleted mail metadata lingers in free pages.
+    this.db.run('VACUUM')
+    this.flushSync()
   }
 
   // ---- Labels / Folders ----
