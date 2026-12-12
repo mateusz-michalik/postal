@@ -56,14 +56,17 @@ If your Gmail inbox has quietly turned into a 30,000-message landfill of shippin
 
 ## Quick Start
 
-Requires **Node.js 20+**.
+Requires **Node.js 22.12+**.
 
 ```bash
 git clone https://github.com/mateusz-michalik/postal.git
 cd postal
 npm install
+npm run setup:electron   # one-time: downloads the Electron binary
 npm run dev
 ```
+
+> Since Electron 42, `npm install` no longer downloads the Electron binary itself, so run `npm run setup:electron` once after a fresh clone (and again after an Electron version bump). Without it, `npm run dev` fails with an "Electron uninstall" / "failed to install correctly" error.
 
 Postal launches right into **Demo Inbox** mode. Click **Start Voice** (or press `Space`) to download the ~40 MB local Whisper model once and try saying `"shopping"`, `"kids"`, `"delete"`, or `"undo"`.
 
@@ -127,7 +130,7 @@ Postal encrypts your credentials and refresh token using your OS Keychain (`Elec
 | Action | Voice | Keyboard |
 | --- | --- | --- |
 | Move stack to folder | `"shopping"`, `"move to kids"`, etc. | `1`–`9` (customizable) or `/` / `K` |
-| Move stack to Trash | `"delete"`, `"trash"`, `"bin"`, `"spam"` | `D` or `Backspace` |
+| Move stack to Trash | `"delete"`, `"trash"` (say it twice for stacks of more than 10 emails) | `D` or `Backspace` |
 | Archive (keep existing labels) | `"archive"`, `"keep"` | `A` |
 | Skip stack for later | `"skip"`, `"later"` | `S` |
 | Undo last action | `"undo"` | `⌘Z` / `Ctrl+Z` / `Z` |
