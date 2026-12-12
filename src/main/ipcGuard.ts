@@ -1,4 +1,4 @@
-﻿import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { AppMode, OAuthClientConfig, TriageActionType, TriageRequest } from '@shared/types'
 
 /**

@@ -1,4 +1,4 @@
-﻿import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Fake OS secure storage: "encrypts" by reversing + tagging, so ciphertext != plaintext.
 const secure = { available: true, reEncrypt: false }

@@ -1,4 +1,4 @@
-﻿import fs from 'fs'
+import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import {
@@ -182,7 +182,7 @@ function applyTriageDemo(req: TriageRequest): AppSnapshot {
   const countLabel = affected.length === 1 ? '1 email' : `${affected.length} emails`
   const summary =
     req.action === 'move'
-      ? `Moved ${countLabel} â†’ ${req.targetLabelName || 'Folder'}`
+      ? `Moved ${countLabel} → ${req.targetLabelName || 'Folder'}`
       : req.action === 'trash'
         ? `Moved ${countLabel} to Trash`
         : `Archived ${countLabel}`
@@ -274,7 +274,7 @@ function applyTriageGmail(req: TriageRequest): AppSnapshot {
   const countLabel = affectedIds.length === 1 ? '1 email' : `${affectedIds.length} emails`
   const summary =
     req.action === 'move'
-      ? `Moved ${countLabel} â†’ ${req.targetLabelName || 'Folder'}`
+      ? `Moved ${countLabel} → ${req.targetLabelName || 'Folder'}`
       : req.action === 'trash'
         ? `Moved ${countLabel} to Trash`
         : `Archived ${countLabel}`
@@ -729,7 +729,7 @@ async function onReady(): Promise<void> {
     app.setAboutPanelOptions({
       applicationName: 'Postal',
       applicationVersion: app.getVersion(),
-      copyright: 'MIT License â€” Stop going postal over your inbox.',
+      copyright: 'MIT License — Stop going postal over your inbox.',
       iconPath
     })
   }
