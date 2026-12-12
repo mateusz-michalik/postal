@@ -1,6 +1,11 @@
 import type { EmailMessage, SyncStatus } from '@shared/types'
 import type { LocalStore } from '../store'
-import { type GmailAuthManager, isAuthExpiredError } from './auth'
+import {
+  type GmailAuthManager,
+  isAuthExpiredError,
+  isMissingScopeError,
+  MISSING_GMAIL_PERMISSION_MESSAGE
+} from './auth'
 import { GmailClient } from './client'
 
 const KV_HISTORY_ID = 'gmail_history_id'
@@ -276,9 +281,13 @@ export class GmailSyncEngine {
       this.isSyncing = false
       this.phase = 'idle'
       this.emailsPerSec = 0
-      const message = err instanceof Error ? err.message : String(err)
-      this.needsReauth = isAuthExpiredError(err)
-      this.lastError = message
+      const missingScope = isMissingScopeError(err)
+      this.needsReauth = isAuthExpiredError(err) || missingScope
+      this.lastError = missingScope
+        ? MISSING_GMAIL_PERMISSION_MESSAGE
+        : err instanceof Error
+          ? err.message
+          : String(err)
       this.emitStatus()
     }
   }
@@ -318,9 +327,9 @@ export class GmailSyncEngine {
           this.emitStatus()
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
-          if (isAuthExpiredError(err)) {
+          if (isAuthExpiredError(err) || isMissingScopeError(err)) {
             this.needsReauth = true
-            this.lastError = message
+            this.lastError = isMissingScopeError(err) ? MISSING_GMAIL_PERMISSION_MESSAGE : message
             this.emitStatus()
             break
           }

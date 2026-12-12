@@ -7,10 +7,38 @@ import type { LocalStore } from '../store'
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
-const GMAIL_SCOPES = [
-  'https://www.googleapis.com/auth/gmail.modify',
-  'https://www.googleapis.com/auth/userinfo.email'
-].join(' ')
+export const GMAIL_MODIFY_SCOPE = 'https://www.googleapis.com/auth/gmail.modify'
+const GMAIL_SCOPES = [GMAIL_MODIFY_SCOPE, 'https://www.googleapis.com/auth/userinfo.email'].join(' ')
+
+export const MISSING_GMAIL_PERMISSION_MESSAGE =
+  'Postal was not given access to Gmail. Google shows a separate checkbox for Gmail on the ' +
+  'consent screen ("Read, compose, and send emails…") that is not ticked by default. ' +
+  'Click Refresh sign-in and tick that box (or "Select all") before continuing.'
+
+export class MissingGmailPermissionError extends Error {
+  constructor() {
+    super(MISSING_GMAIL_PERMISSION_MESSAGE)
+    this.name = 'MissingGmailPermissionError'
+  }
+}
+
+/**
+ * Checks the space-separated `scope` field of a Google token response. Returns false only
+ * when Google reported the granted scopes and Gmail access isn't among them (users can
+ * untick individual scopes on Google's granular consent screen).
+ */
+export function hasGmailPermission(grantedScope: string | undefined): boolean {
+  if (grantedScope === undefined) return true // not reported: let API calls decide
+  return grantedScope.split(/\s+/).includes(GMAIL_MODIFY_SCOPE)
+}
+
+/** True for Gmail API 403s caused by a token that lacks the Gmail scope. */
+export function isMissingScopeError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /insufficient authentication scopes|insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT|not given access to Gmail/i.test(
+    msg
+  )
+}
 
 const KV_OAUTH_CONFIG = 'gmail_oauth_config_enc'
 const KV_TOKENS = 'gmail_tokens_enc'
@@ -155,7 +183,12 @@ export class GmailAuthManager {
     this.store.deleteKv(KV_TOKENS)
     this.store.deleteKv(KV_ACCOUNT_EMAIL)
     this.store.flushSync()
-    if (!token) return { revoked: false }
+    return { revoked: await this.revokeToken(token) }
+  }
+
+  /** Asks Google to revoke a token. Best effort: never throws. */
+  private async revokeToken(token: string | undefined): Promise<boolean> {
+    if (!token) return false
     try {
       const res = await fetch(GOOGLE_REVOKE_URL, {
         method: 'POST',
@@ -163,9 +196,9 @@ export class GmailAuthManager {
         body: new URLSearchParams({ token }),
         signal: AbortSignal.timeout(10_000)
       })
-      return { revoked: res.ok }
+      return res.ok
     } catch {
-      return { revoked: false }
+      return false
     }
   }
 
@@ -234,6 +267,13 @@ export class GmailAuthManager {
       access_token: string
       refresh_token?: string
       expires_in: number
+      scope?: string
+    }
+
+    if (!hasGmailPermission(tokenJson.scope)) {
+      // Don't keep a grant that can't do anything; revoke it (best effort) and explain.
+      await this.revokeToken(tokenJson.refresh_token || tokenJson.access_token)
+      throw new MissingGmailPermissionError()
     }
 
     if (!tokenJson.refresh_token) {

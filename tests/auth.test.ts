@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+﻿import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Fake OS secure storage: "encrypts" by reversing + tagging, so ciphertext != plaintext.
 const secure = { available: true, reEncrypt: false }
@@ -15,7 +15,13 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { GmailAuthManager, SecureStorageUnavailableError } from '../src/main/gmail/auth'
+import {
+  GMAIL_MODIFY_SCOPE,
+  GmailAuthManager,
+  hasGmailPermission,
+  isMissingScopeError,
+  SecureStorageUnavailableError
+} from '../src/main/gmail/auth'
 import type { LocalStore } from '../src/main/store'
 
 function makeStore(initial: Record<string, string> = {}) {
@@ -100,5 +106,23 @@ describe('GmailAuthManager credential storage', () => {
     await a.load()
     expect(a.isSignedIn()).toBe(false)
     expect(kv.has('gmail_tokens_enc')).toBe(true)
+  })
+})
+
+describe('Gmail scope checks', () => {
+  it('detects when the Gmail checkbox was left unticked on the consent screen', () => {
+    const email = 'https://www.googleapis.com/auth/userinfo.email openid'
+    expect(hasGmailPermission(email)).toBe(false)
+    expect(hasGmailPermission(`${email} ${GMAIL_MODIFY_SCOPE}`)).toBe(true)
+    expect(hasGmailPermission(undefined)).toBe(true) // not reported: defer to API errors
+  })
+
+  it('recognizes Gmail 403 insufficient-scope errors', () => {
+    expect(
+      isMissingScopeError(
+        new Error('Gmail API 403: { "error": { "code": 403, "message": "Request had insufficient authentication scopes." } }')
+      )
+    ).toBe(true)
+    expect(isMissingScopeError(new Error('Gmail API 403: rateLimitExceeded'))).toBe(false)
   })
 })
