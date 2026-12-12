@@ -86,25 +86,37 @@ npm run dist:linux  # Linux .AppImage
 
 ## Connecting Your Gmail (3-Minute Setup)
 
-Because Postal is 100% local and open-source with **no central server**, you connect directly to Gmail using your own free Google Cloud OAuth Desktop credentials:
+Because Postal is 100% local and open-source with **no central server**, you connect directly to Gmail using your own free Google Cloud OAuth Desktop credentials (no billing or credit card required):
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/) and create a new project (e.g. `Postal Mail`).
-2. Navigate to **APIs & Services → Library**, search for **Gmail API**, and click **Enable**.
-3. Navigate to **APIs & Services → OAuth consent screen** (this opens **Google Auth Platform → Overview**):
+1. Go to [Google Cloud Console](https://console.cloud.google.com/), create a new project (e.g. `Postal Mail`), and **make sure that project is selected** in the top-left project dropdown.
+2. In the left menu, go to **APIs & Services → Library**, search for **Gmail API**, and click **Enable**.
+3. Go to **APIs & Services → OAuth consent screen** (this opens the newer **Google Auth Platform → Overview** UI):
    - Click **Get started**.
    - **App Information**: App name `Postal`, User support email = your Gmail → **Next**.
    - **Audience**: Select **External** (or *Internal* if on Google Workspace) → **Next**.
    - **Contact Information**: Enter your email → **Next** → agree to the policy → **Create**.
 4. In the **Google Auth Platform** left sidebar, click **Audience**:
    - Under **Test users**, click **+ Add users**, add your Gmail address, and click **Save**.
-   - *(Tip)* Apps left in **Testing** status expire OAuth refresh tokens every **7 days** (Postal shows a one-click **Sign in again** button that refreshes your token without wiping your local cache). To avoid weekly expiry, click **Publish App** (**Testing → In production**) — no Google verification is needed for personal use.
+   - *(Optional tip)* Apps left in **Testing** status expire OAuth refresh tokens every **7 days** (Postal shows a one-click **Sign in again** button that refreshes your token without wiping your local cache). To avoid weekly re-sign-in, click **Publish App** (**Testing → In production**) — no Google verification is needed for personal use.
 5. In the left sidebar, click **Data Access**:
-   - Click **Add or remove scopes**, add `https://www.googleapis.com/auth/gmail.modify`, click **Update**, then **Save**.
+   - Click **Add or remove scopes**, search for and check both:
+     - `https://www.googleapis.com/auth/gmail.modify` *(if it doesn't show up, make sure Gmail API was enabled in Step 2 or paste it under **Manually add scopes**)*
+     - `https://www.googleapis.com/auth/userinfo.email`
+   - Click **Update**, then scroll down and click **Save** on the Data Access page.
 6. In the left sidebar, click **Clients → + Create client**:
    - Application type: **Desktop app** (e.g. `Postal Desktop`).
    - Click **Create**, then click **Download JSON** (`client_secret_....json`).
 7. In Postal, click **Connect Gmail** → **Import credentials.json** (select the downloaded JSON file) → **Sign in with Google**.
-   - When Google shows *"Google hasn't verified this app"* (normal for your own personal OAuth app), click **Continue**.
+   - When Google shows *"Google hasn't verified this app"* (completely normal — you own this private OAuth app), click **Advanced → Go to Postal (unsafe)**, tick the Gmail permission checkbox, and click **Continue**.
+
+<details>
+<summary><strong>Quick troubleshooting</strong></summary>
+
+- **`Error 403: access_denied` during sign-in:** Your Gmail address hasn't been added under **Google Auth Platform → Audience → Test users** (required while Publishing status is *Testing*).
+- **`Gmail API 403: Gmail API has not been used in project...`:** Make sure **Gmail API** is enabled under **APIs & Services → Library** for the exact same Google Cloud project you created the OAuth client in.
+- **`Token has been expired or revoked` after 7 days:** Click **Sign in again** in Postal's top bar (keeps your local email cache intact), or switch **Audience → Publishing status** from *Testing* to *In production*.
+
+</details>
 
 Postal encrypts your credentials and refresh token using your OS Keychain (`Electron safeStorage`), caches Inbox metadata locally in SQLite so sorting 30,000+ emails is instant, and syncs all moves/trash actions back to Gmail in batches.
 
