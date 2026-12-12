@@ -29,6 +29,10 @@ If your Gmail inbox has quietly turned into a 30,000-message landfill of shippin
 - Your Gmail labels (folders) line the **edges** of the screen.
 - You glance at the stack in the middle, say **"shopping"**, **"kids"**, **"finances"**, or **"delete"** — or press `1`–`9` or drag and toss it into a folder — and watch the whole stack launch off your desk while syncing cleanly back to Gmail in the background.
 
+<p align="center">
+  <img src="docs/postal-demo.gif" alt="Postal 30-second feature showreel" width="100%" />
+</p>
+
 ---
 
 ## Features

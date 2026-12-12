@@ -1,0 +1,22 @@
+{
+  "name": "postal-promo-video",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Remotion motion-graphics promo showreel for Postal",
+  "scripts": {
+    "studio": "remotion studio",
+    "render:mp4": "remotion render PostalShowreel out/postal-showreel.mp4 --codec=h264 --crf=16 --pixel-format=yuv420p",
+    "render:gif": "remotion render PostalShowreel ../docs/postal-demo.gif --scale=0.5 --every-nth-frame=3 --image-format=png"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.290",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "4.0.290"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.7.3"
+  }
+}
