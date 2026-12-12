@@ -95,8 +95,15 @@ export function GmailConnectModal({
   }
 
   const isGmailConnected = syncStatus.mode === 'gmail' && syncStatus.connected
+  const missingGmailAccess = Boolean(
+    syncStatus.errorMessage &&
+      /not given access to Gmail|insufficient authentication scopes|insufficientPermissions/i.test(
+        syncStatus.errorMessage
+      )
+  )
   const needsReauth = Boolean(
     syncStatus.needsReauth ||
+      missingGmailAccess ||
       (syncStatus.errorMessage &&
         /invalid_grant|token has been expired or revoked|gmail api 401\b/i.test(
           syncStatus.errorMessage
@@ -159,7 +166,7 @@ export function GmailConnectModal({
                     </span>
                     {needsReauth && (
                       <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                        Session expired
+                        {missingGmailAccess ? 'Gmail access missing' : 'Session expired'}
                       </span>
                     )}
                   </div>
@@ -222,7 +229,17 @@ export function GmailConnectModal({
               </div>
             </div>
 
-            {needsReauth ? (
+            {needsReauth && missingGmailAccess ? (
+              <div className="rounded-2xl border border-amber-500/25 bg-amber-50/70 p-3.5 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/35 dark:text-amber-200">
+                <div className="font-semibold">Gmail access wasn&apos;t granted</div>
+                <p className="mt-1 opacity-90">
+                  You&apos;re signed in, but Google didn&apos;t give Postal permission to use Gmail.
+                  Click <strong>Sign in again with Google</strong> above and, on Google&apos;s
+                  consent screen, tick the Gmail checkbox (&ldquo;Read, compose, and send
+                  emails&hellip;&rdquo;) or <strong>Select all</strong> before continuing.
+                </p>
+              </div>
+            ) : needsReauth ? (
               <div className="rounded-2xl border border-amber-500/25 bg-amber-50/70 p-3.5 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/35 dark:text-amber-200">
                 <div className="font-semibold">Your Google sign-in token expired</div>
                 <p className="mt-1 opacity-90">
@@ -231,9 +248,9 @@ export function GmailConnectModal({
                   intact — no re-download needed.
                 </p>
                 <p className="mt-2 text-[11px] opacity-75">
-                  Tip: Google Cloud OAuth apps in <strong>Testing</strong> status expire tokens
-                  every 7 days. Switching Publishing Status to <strong>In production</strong> in
-                  Google Cloud Console (Audience / OAuth consent screen) avoids weekly re-sign-ins.
+                  Google Cloud OAuth apps in <strong>Testing</strong> status expire tokens every 7
+                  days. That&apos;s a useful safety limit: a copied token stops working within a
+                  week.
                 </p>
               </div>
             ) : (
@@ -265,9 +282,26 @@ export function GmailConnectModal({
                   1. Google Cloud Desktop OAuth Credentials
                 </span>
                 {hasConfig && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Configured
+                  <span className="inline-flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Configured
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="Delete the saved Client ID and Client Secret from this computer"
+                      onClick={async () => {
+                        await window.postal.forgetCredentials()
+                        setHasConfig(false)
+                        setClientId('')
+                        setClientSecret('')
+                        setInfo('Saved OAuth credentials deleted from this computer.')
+                      }}
+                      className="text-[11px] font-medium text-rose-600 underline-offset-2 hover:underline disabled:opacity-40 dark:text-rose-400"
+                    >
+                      Forget credentials
+                    </button>
                   </span>
                 )}
               </div>

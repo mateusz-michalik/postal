@@ -211,6 +211,8 @@ export interface PostalBridge {
   importOAuthJson: () => Promise<{ ok: boolean; clientId?: string; error?: string }>
   connectGmail: () => Promise<{ ok: boolean; accountEmail?: string; error?: string }>
   disconnectGmail: () => Promise<AppSnapshot>
+  /** Disconnects (if needed) and deletes the stored OAuth client ID/secret. */
+  forgetCredentials: () => Promise<{ ok: boolean }>
   triggerSync: (forceFull?: boolean) => Promise<void>
 
   // Offline Whisper voice engine

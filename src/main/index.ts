@@ -1,14 +1,26 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, session, systemPreferences } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  nativeImage,
+  safeStorage,
+  session,
+  systemPreferences
+} from 'electron'
+import {
+  APP_INDEX_URL,
+  registerAppProtocol,
+  registerAppSchemePrivileges
+} from './appProtocol'
 import { createDemoEmails, createDemoFolders, FOLDER_COLOR_PALETTE } from '@shared/demoData'
 import type {
   AppMode,
   AppSnapshot,
   EmailMessage,
   FolderLabel,
-  OAuthClientConfig,
   SyncStatus,
   TriageRequest,
   UndoEntry,
@@ -18,6 +30,20 @@ import { LocalStore } from './store'
 import { GmailAuthManager } from './gmail/auth'
 import { GmailSyncEngine } from './gmail/syncEngine'
 import { LocalWhisperTranscriber } from './whisper/transcriber'
+import { MAX_UNDO, parseUndoStack, trimUndoForPersistence } from './undoPersistence'
+import { CacheDecryptError, createAesGcmCodec, loadOrCreateCacheKey } from './cacheCrypto'
+import {
+  assertAppMode,
+  assertAudio,
+  assertFolderName,
+  assertMessageId,
+  assertOAuthConfig,
+  assertOptionalColor,
+  assertTriageRequest,
+  configureIpcGuard,
+  handle,
+  IpcValidationError
+} from './ipcGuard'
 
 let mainWindow: BrowserWindow | null = null
 let store: LocalStore
@@ -35,8 +61,33 @@ let demoInitialCount = 0
 let demoProcessedCount = 0
 let demoUndoStack: UndoEntry[] = []
 
+// Email bodies are kept in memory only (small LRU), never written to the disk cache.
+const BODY_CACHE_MAX = 100
+const bodyCache = new Map<string, string>()
+function rememberBody(id: string, body: string): void {
+  bodyCache.delete(id)
+  bodyCache.set(id, body)
+  while (bodyCache.size > BODY_CACHE_MAX) {
+    const oldest = bodyCache.keys().next().value
+    if (oldest === undefined) break
+    bodyCache.delete(oldest)
+  }
+}
+
 // Gmail session undo stack & counters
 let gmailUndoStack: UndoEntry[] = []
+const KV_GMAIL_UNDO = 'gmail_undo_stack'
+
+// The Gmail undo history survives restarts (Gmail keeps trashed mail ~30 days), so an
+// accidental trash can still be reversed after quitting. Demo undo stays in memory.
+function saveGmailUndo(): void {
+  if (gmailUndoStack.length === 0) store.deleteKv(KV_GMAIL_UNDO)
+  else store.setKv(KV_GMAIL_UNDO, JSON.stringify(trimUndoForPersistence(gmailUndoStack)))
+}
+
+function loadGmailUndo(): UndoEntry[] {
+  return parseUndoStack(store.getKv(KV_GMAIL_UNDO))
+}
 let gmailProcessedCount = 0
 
 function initDemoState(): void {
@@ -238,7 +289,8 @@ function applyTriageGmail(req: TriageRequest): AppSnapshot {
     targetLabelName: req.targetLabelName,
     summary
   })
-  if (gmailUndoStack.length > 50) gmailUndoStack.length = 50
+  if (gmailUndoStack.length > MAX_UNDO) gmailUndoStack.length = MAX_UNDO
+  saveGmailUndo()
 
   void syncEngine.flushMutationQueue()
   return buildSnapshot()
@@ -247,6 +299,7 @@ function applyTriageGmail(req: TriageRequest): AppSnapshot {
 function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
   const entry = gmailUndoStack.shift()
   if (!entry) return { snapshot: buildSnapshot() }
+  saveGmailUndo()
 
   // Restore local cache immediately
   for (const id of entry.emailIds) {
@@ -302,10 +355,61 @@ function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
   return { snapshot: buildSnapshot(), undone: entry }
 }
 
-function registerIpcHandlers(): void {
-  ipcMain.handle('postal:getSnapshot', () => buildSnapshot())
+/**
+ * Opens the local cache encrypted at rest. If an existing cache or its key can't be
+ * decrypted (e.g. the OS user profile or credential store changed), the unreadable files
+ * are moved aside and a fresh cache is started; the user simply re-syncs / re-signs in.
+ */
+async function openEncryptedStore(userDataDir: string): Promise<LocalStore> {
+  const keyPath = path.join(userDataDir, 'postal-cache.key')
+  const quarantine = (file: string): void => {
+    if (fs.existsSync(file)) fs.renameSync(file, `${file}.unreadable-${Date.now()}`)
+  }
 
-  ipcMain.handle('postal:setMode', (_event, mode: AppMode) => {
+  let key: Buffer | null
+  try {
+    key = await loadOrCreateCacheKey(keyPath, safeStorage)
+  } catch (err) {
+    if (!(err instanceof CacheDecryptError)) throw err
+    console.warn('Postal cache key unreadable; starting a fresh cache:', err.message)
+    quarantine(keyPath)
+    quarantine(path.join(userDataDir, 'postal-cache.sqlite'))
+    key = await loadOrCreateCacheKey(keyPath, safeStorage)
+  }
+
+  const codec = key ? createAesGcmCodec(key) : null
+  let s = new LocalStore(userDataDir, codec)
+  try {
+    await s.init()
+  } catch (err) {
+    if (!(err instanceof CacheDecryptError)) throw err
+    console.warn('Postal cache unreadable; starting a fresh cache:', err.message)
+    quarantine(s.path)
+    s = new LocalStore(userDataDir, codec)
+    await s.init()
+  }
+  return s
+}
+
+async function disconnectGmail(): Promise<void> {
+  currentMode = 'demo'
+  gmailUndoStack = []
+  store.deleteKv(KV_GMAIL_UNDO)
+  gmailProcessedCount = 0
+  bodyCache.clear()
+  store.deleteKv('gmail_history_id')
+  store.deleteKv('gmail_full_sync_complete')
+  store.deleteKv('gmail_last_synced_at')
+  store.deleteKv('gmail_initial_inbox_count')
+  store.clearMailData()
+  await auth.disconnect() // wipes tokens locally, then revokes with Google
+}
+
+function registerIpcHandlers(): void {
+  handle('postal:getSnapshot', () => buildSnapshot())
+
+  handle('postal:setMode', (_event, rawMode: unknown) => {
+    const mode = assertAppMode(rawMode)
     currentMode = mode
     if (mode === 'gmail' && auth.isSignedIn()) {
       void syncEngine.syncInbox()
@@ -313,23 +417,29 @@ function registerIpcHandlers(): void {
     return buildSnapshot()
   })
 
-  ipcMain.handle('postal:resetDemo', () => {
+  handle('postal:resetDemo', () => {
     initDemoState()
     return buildSnapshot()
   })
 
-  ipcMain.handle('postal:applyTriage', (_event, req: TriageRequest) => {
+  handle('postal:applyTriage', (_event, rawReq: unknown) => {
+    const knownLabelIds = new Set(
+      currentMode === 'demo'
+        ? [...demoFolders, ...demoAllLabels].map((l) => l.id)
+        : store.getLabels().map((l) => l.id)
+    )
+    const req: TriageRequest = assertTriageRequest(rawReq, currentMode, knownLabelIds)
     if (req.action === 'skip') return buildSnapshot()
     return currentMode === 'demo' ? applyTriageDemo(req) : applyTriageGmail(req)
   })
 
-  ipcMain.handle('postal:undoLast', () => {
+  handle('postal:undoLast', () => {
     return currentMode === 'demo' ? undoDemo() : undoGmail()
   })
 
-  ipcMain.handle('postal:createFolder', async (_event, name: string, color?: string) => {
-    const trimmed = name.trim()
-    if (!trimmed) throw new Error('Folder name cannot be empty')
+  handle('postal:createFolder', async (_event, rawName: unknown, rawColor?: unknown) => {
+    const trimmed = assertFolderName(rawName)
+    const color = assertOptionalColor(rawColor)
 
     if (currentMode === 'demo') {
       const existing = demoFolders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase())
@@ -362,44 +472,54 @@ function registerIpcHandlers(): void {
     return { folder: created, snapshot: buildSnapshot() }
   })
 
-  ipcMain.handle('postal:fetchEmailBody', async (_event, emailId: string) => {
+  handle('postal:fetchEmailBody', async (_event, rawId: unknown) => {
+    const emailId = assertMessageId(rawId, currentMode)
     if (currentMode === 'demo') {
       const msg = demoEmails.find((e) => e.id === emailId)
       return msg?.bodyPreview || msg?.snippet || ''
     }
 
     const cached = store.getEmailsByIds([emailId])[0]
-    if (cached?.bodyPreview) return cached.bodyPreview
+    // Only fetch messages Postal already knows about (inbox cache), not arbitrary mailbox IDs.
+    if (!cached) throw new IpcValidationError('Unknown message')
+    const inMemory = bodyCache.get(emailId)
+    if (inMemory !== undefined) return inMemory
     const body = await syncEngine.getClient().fetchMessageBody(emailId)
-    store.updateEmailBody(emailId, body)
+    rememberBody(emailId, body)
     return body
   })
 
-  ipcMain.handle('postal:fetchEmailAttachments', async (_event, emailId: string) => {
+  handle('postal:fetchEmailAttachments', async (_event, rawId: unknown) => {
+    const emailId = assertMessageId(rawId, currentMode)
     if (currentMode === 'demo') {
       const msg = demoEmails.find((e) => e.id === emailId)
       return msg?.attachments ?? []
     }
 
     const cached = store.getEmailsByIds([emailId])[0]
-    if (cached?.attachments !== undefined) return cached.attachments
+    if (!cached) throw new IpcValidationError('Unknown message')
+    if (cached.attachments !== undefined) return cached.attachments
     const attachments = await syncEngine.getClient().fetchMessageAttachments(emailId)
     store.updateEmailAttachments(emailId, attachments)
     return attachments
   })
 
   // Gmail OAuth & Sync
-  ipcMain.handle('postal:getOAuthConfig', () => {
+  handle('postal:getOAuthConfig', () => {
     const cfg = auth.getOAuthConfig()
     return { hasConfig: Boolean(cfg?.clientId && cfg?.clientSecret), clientId: cfg?.clientId }
   })
 
-  ipcMain.handle('postal:saveOAuthConfig', (_event, config: OAuthClientConfig) => {
-    auth.saveOAuthConfig(config)
-    return { ok: true }
+  handle('postal:saveOAuthConfig', async (_event, rawConfig: unknown) => {
+    try {
+      await auth.saveOAuthConfig(assertOAuthConfig(rawConfig))
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   })
 
-  ipcMain.handle('postal:importOAuthJson', async () => {
+  handle('postal:importOAuthJson', async () => {
     const result = await dialog.showOpenDialog({
       title: 'Select Google OAuth credentials.json',
       properties: ['openFile'],
@@ -411,14 +531,14 @@ function registerIpcHandlers(): void {
     try {
       const raw = fs.readFileSync(result.filePaths[0], 'utf-8')
       const config = auth.parseCredentialsJson(raw)
-      auth.saveOAuthConfig(config)
+      await auth.saveOAuthConfig(config)
       return { ok: true, clientId: config.clientId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
 
-  ipcMain.handle('postal:connectGmail', async () => {
+  handle('postal:connectGmail', async () => {
     try {
       const prevEmail = auth.getAccountEmail()
       const { accountEmail } = await auth.signIn()
@@ -430,6 +550,7 @@ function registerIpcHandlers(): void {
         store.deleteKv('gmail_last_synced_at')
         store.deleteKv('gmail_initial_inbox_count')
         gmailUndoStack = []
+        store.deleteKv(KV_GMAIL_UNDO)
         gmailProcessedCount = 0
       }
       currentMode = 'gmail'
@@ -442,29 +563,27 @@ function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('postal:disconnectGmail', () => {
-    auth.disconnect()
-    store.clearMailData()
-    store.deleteKv('gmail_history_id')
-    store.deleteKv('gmail_full_sync_complete')
-    store.deleteKv('gmail_last_synced_at')
-    store.deleteKv('gmail_initial_inbox_count')
-    gmailUndoStack = []
-    gmailProcessedCount = 0
-    currentMode = 'demo'
+  handle('postal:forgetCredentials', async () => {
+    if (auth.isSignedIn()) await disconnectGmail()
+    auth.forgetCredentials()
+    return { ok: true }
+  })
+
+  handle('postal:disconnectGmail', async () => {
+    await disconnectGmail()
     return buildSnapshot()
   })
 
-  ipcMain.handle('postal:triggerSync', async (_event, forceFull?: boolean) => {
+  handle('postal:triggerSync', async (_event, forceFull?: unknown) => {
     if (currentMode === 'gmail' && auth.isSignedIn()) {
       await syncEngine.syncInbox(Boolean(forceFull))
     }
   })
 
   // Local Offline Whisper
-  ipcMain.handle('postal:getWhisperStatus', () => whisper.getState())
+  handle('postal:getWhisperStatus', () => whisper.getState())
 
-  ipcMain.handle('postal:initWhisper', async () => {
+  handle('postal:initWhisper', async () => {
     if (process.platform === 'darwin') {
       const micStatus = systemPreferences.getMediaAccessStatus('microphone')
       if (micStatus === 'not-determined') {
@@ -474,22 +593,10 @@ function registerIpcHandlers(): void {
     return whisper.init()
   })
 
-  ipcMain.handle(
+  handle(
     'postal:transcribeAudio',
-    async (_event, audioData: Float32Array | Uint8Array | number[]) => {
-      let pcm: Float32Array
-      if (audioData instanceof Float32Array) {
-        pcm = audioData
-      } else if (audioData instanceof Uint8Array) {
-        pcm = new Float32Array(
-          audioData.buffer,
-          audioData.byteOffset,
-          Math.floor(audioData.byteLength / 4)
-        )
-      } else {
-        pcm = Float32Array.from(audioData)
-      }
-      return whisper.transcribe(pcm)
+    async (_event, audioData: unknown) => {
+      return whisper.transcribe(assertAudio(audioData))
     }
   )
 }
@@ -501,6 +608,68 @@ function resolveAppIconPath(): string | undefined {
     path.join(app.getAppPath(), 'build/icon.png')
   ]
   return candidates.find((p) => fs.existsSync(p))
+}
+
+// The dev-server URL is only honored for unpackaged (development) runs, so a packaged
+// build can't be pointed at arbitrary remote content via the environment.
+const DEV_RENDERER_URL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
+const RENDERER_DIR = path.join(__dirname, '../renderer')
+
+registerAppSchemePrivileges()
+
+/** True only for Postal's own renderer page (ignoring hash/query). */
+function isAppUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl) return false
+  try {
+    const url = new URL(rawUrl)
+    if (DEV_RENDERER_URL) {
+      return url.origin === new URL(DEV_RENDERER_URL).origin
+    }
+    url.hash = ''
+    url.search = ''
+    return url.href === APP_INDEX_URL
+  } catch {
+    return false
+  }
+}
+
+function hardenWebContents(): void {
+  app.on('web-contents-created', (_event, contents) => {
+    // Never navigate the app window away from Postal (e.g. a dropped file or link).
+    contents.on('will-navigate', (event, url) => {
+      if (!isAppUrl(url)) event.preventDefault()
+    })
+    contents.on('will-redirect', (event, url) => {
+      if (!isAppUrl(url)) event.preventDefault()
+    })
+    // No popups / new windows, no <webview> tags.
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-attach-webview', (event) => event.preventDefault())
+  })
+}
+
+function hardenPermissions(): void {
+  const isMainRenderer = (wc: Electron.WebContents | null): boolean =>
+    Boolean(
+      wc &&
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        wc.id === mainWindow.webContents.id &&
+        isAppUrl(wc.getURL())
+    )
+
+  // Microphone only (for offline Whisper), only for Postal's own window. No camera,
+  // screen capture, notifications, geolocation, etc.
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const mediaTypes = 'mediaTypes' in details ? (details.mediaTypes ?? []) : []
+    const audioOnly = mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio')
+    callback(permission === 'media' && audioOnly && isMainRenderer(webContents))
+  })
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
+    if (permission !== 'media' || !isMainRenderer(webContents)) return false
+    // Device enumeration may report 'unknown'; never allow video.
+    return details.mediaType !== 'video'
+  })
 }
 
 function createWindow(): void {
@@ -519,20 +688,38 @@ function createWindow(): void {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false
     }
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  if (DEV_RENDERER_URL) {
+    void mainWindow.loadURL(DEV_RENDERER_URL)
   } else {
-    void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
+    void mainWindow.loadURL(APP_INDEX_URL)
   }
 }
 
 app.setName('Postal')
+app.enableSandbox()
 
-app.whenReady().then(async () => {
+// One instance only: two instances would each hold the SQLite cache in memory and
+// overwrite each other's file.
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.focus()
+    }
+  })
+  hardenWebContents()
+  void app.whenReady().then(onReady)
+}
+
+async function onReady(): Promise<void> {
   const iconPath = resolveAppIconPath()
   if (process.platform === 'darwin' && iconPath) {
     const dockIcon = nativeImage.createFromPath(iconPath)
@@ -546,19 +733,14 @@ app.whenReady().then(async () => {
       iconPath
     })
   }
-  // Allow microphone capture inside our local renderer
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    if (permission === 'media') {
-      callback(true)
-      return
-    }
-    callback(false)
-  })
+  hardenPermissions()
+  registerAppProtocol(RENDERER_DIR)
 
-  store = new LocalStore(app.getPath('userData'))
-  await store.init()
+  store = await openEncryptedStore(app.getPath('userData'))
 
   auth = new GmailAuthManager(store)
+  await auth.load()
+  gmailUndoStack = auth.isSignedIn() ? loadGmailUndo() : []
   syncEngine = new GmailSyncEngine(store, auth, {
     onStatusChange: (status: SyncStatus) => {
       if (currentMode === 'gmail') {
@@ -572,9 +754,13 @@ app.whenReady().then(async () => {
     }
   })
 
-  whisper = new LocalWhisperTranscriber(app.getPath('userData'), (state: WhisperState) => {
-    sendToRenderer('postal:whisperStatus', state)
-  })
+  whisper = new LocalWhisperTranscriber(
+    app.getPath('userData'),
+    (state: WhisperState) => {
+      sendToRenderer('postal:whisperStatus', state)
+    },
+    app.isPackaged ? path.join(process.resourcesPath, 'whisper-models') : undefined
+  )
 
   initDemoState()
 
@@ -584,6 +770,10 @@ app.whenReady().then(async () => {
     void syncEngine.syncInbox()
   }
 
+  configureIpcGuard({
+    getMainWebContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+    isAppUrl
+  })
   registerIpcHandlers()
   createWindow()
 
@@ -592,7 +782,7 @@ app.whenReady().then(async () => {
       createWindow()
     }
   })
-})
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

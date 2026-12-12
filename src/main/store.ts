@@ -4,6 +4,10 @@ import initSqlJs, { type Database } from 'sql.js'
 import { computeClusterKey } from '@shared/clustering'
 import { FOLDER_COLOR_PALETTE } from '@shared/demoData'
 import type { EmailAttachment, EmailMessage, FolderLabel } from '@shared/types'
+import { CacheDecryptError, isEncryptedCache, isPlainSqlite, type CacheCodec } from './cacheCrypto'
+
+/** Max ids per `IN (...)` list; well under SQLite's 32,766 bound-variable limit. */
+const SQL_IN_CHUNK = 10_000
 
 export interface PendingMutation {
   id: number
@@ -22,8 +26,19 @@ export class LocalStore {
   private flushTimer: NodeJS.Timeout | null = null
   private dirty = false
 
-  constructor(userDataDir: string) {
+  /**
+   * @param codec When given, the cache file is encrypted at rest (see cacheCrypto.ts).
+   *   An existing plaintext cache is migrated on the first flush.
+   */
+  constructor(
+    userDataDir: string,
+    private codec: CacheCodec | null = null
+  ) {
     this.dbPath = path.join(userDataDir, 'postal-cache.sqlite')
+  }
+
+  get path(): string {
+    return this.dbPath
   }
 
   async init(): Promise<void> {
@@ -36,13 +51,36 @@ export class LocalStore {
 
     if (fs.existsSync(this.dbPath)) {
       const fileBuffer = fs.readFileSync(this.dbPath)
-      this.db = new SQL.Database(fileBuffer)
+      if (isEncryptedCache(fileBuffer)) {
+        if (!this.codec) throw new CacheDecryptError('Cache is encrypted but no key is available')
+        this.db = new SQL.Database(this.codec.decrypt(fileBuffer))
+      } else if (isPlainSqlite(fileBuffer) || fileBuffer.length === 0) {
+        // Plaintext cache from an older build (or no encryption available): migrated to
+        // ciphertext by the flush at the end of init when a codec is present.
+        this.db = fileBuffer.length ? new SQL.Database(fileBuffer) : new SQL.Database()
+      } else {
+        throw new CacheDecryptError('Cache file is not a recognized format')
+      }
     } else {
       this.db = new SQL.Database()
     }
 
+    // Zero out deleted content instead of leaving it in free pages of the file.
+    this.db.run('PRAGMA secure_delete = ON')
     this.migrate()
+    this.purgePersistedBodies()
     this.flushSync()
+  }
+
+  /**
+   * Email bodies are no longer written to disk (they are fetched on demand and kept in
+   * memory only). Remove any bodies persisted by older builds and compact the file.
+   */
+  private purgePersistedBodies(): void {
+    this.db.run('UPDATE emails SET body_preview = NULL WHERE body_preview IS NOT NULL')
+    if (this.db.getRowsModified() > 0) {
+      this.db.run('VACUUM')
+    }
   }
 
   private migrate(): void {
@@ -120,9 +158,10 @@ export class LocalStore {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true })
     }
-    const data = this.db.export()
+    const raw = this.db.export()
+    const data = this.codec ? this.codec.encrypt(raw) : Buffer.from(raw)
     const tmpPath = `${this.dbPath}.tmp`
-    fs.writeFileSync(tmpPath, Buffer.from(data))
+    fs.writeFileSync(tmpPath, data, { mode: 0o600 })
     fs.renameSync(tmpPath, this.dbPath)
     this.dirty = false
   }
@@ -183,7 +222,7 @@ export class LocalStore {
           m.fromEmail,
           m.subject,
           m.snippet,
-          m.bodyPreview ?? null,
+          null, // body_preview: never persisted (kept in memory only)
           m.dateIso,
           m.timestamp,
           JSON.stringify(m.labelIds),
@@ -246,18 +285,22 @@ export class LocalStore {
   }
 
   getEmailsByIds(ids: string[]): EmailMessage[] {
-    if (ids.length === 0) return []
-    const placeholders = ids.map(() => '?').join(',')
-    const stmt = this.db.prepare(`SELECT * FROM emails WHERE id IN (${placeholders})`)
-    stmt.bind(ids)
     const out: EmailMessage[] = []
-    try {
-      while (stmt.step()) {
-        const row = stmt.getAsObject()
-        out.push(this.rowToEmail(row))
+    // SQLite allows at most 32,766 bound variables per statement; large custom-stack
+    // sweeps can exceed that, so query in chunks.
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const chunk = ids.slice(i, i + SQL_IN_CHUNK)
+      const placeholders = chunk.map(() => '?').join(',')
+      const stmt = this.db.prepare(`SELECT * FROM emails WHERE id IN (${placeholders})`)
+      stmt.bind(chunk)
+      try {
+        while (stmt.step()) {
+          const row = stmt.getAsObject()
+          out.push(this.rowToEmail(row))
+        }
+      } finally {
+        stmt.free()
       }
-    } finally {
-      stmt.free()
     }
     return out
   }
@@ -281,11 +324,6 @@ export class LocalStore {
     this.scheduleFlush()
   }
 
-  updateEmailBody(emailId: string, bodyPreview: string): void {
-    this.db.run('UPDATE emails SET body_preview = ? WHERE id = ?', [bodyPreview, emailId])
-    this.scheduleFlush()
-  }
-
   updateEmailAttachments(emailId: string, attachments: EmailAttachment[]): void {
     this.db.run('UPDATE emails SET has_attachments = ?, attachments = ? WHERE id = ?', [
       attachments.length > 0 ? 1 : 0,
@@ -297,8 +335,11 @@ export class LocalStore {
 
   deleteEmailsByIds(ids: string[]): void {
     if (ids.length === 0) return
-    const placeholders = ids.map(() => '?').join(',')
-    this.db.run(`DELETE FROM emails WHERE id IN (${placeholders})`, ids)
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const chunk = ids.slice(i, i + SQL_IN_CHUNK)
+      const placeholders = chunk.map(() => '?').join(',')
+      this.db.run(`DELETE FROM emails WHERE id IN (${placeholders})`, chunk)
+    }
     this.scheduleFlush()
   }
 
@@ -306,7 +347,9 @@ export class LocalStore {
     this.db.run('DELETE FROM emails')
     this.db.run('DELETE FROM labels')
     this.db.run('DELETE FROM mutation_queue')
-    this.scheduleFlush()
+    // Rebuild the file so no deleted mail metadata lingers in free pages.
+    this.db.run('VACUUM')
+    this.flushSync()
   }
 
   // ---- Labels / Folders ----
