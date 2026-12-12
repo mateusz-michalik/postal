@@ -22,6 +22,7 @@ import { LocalStore } from './store'
 import { GmailAuthManager } from './gmail/auth'
 import { GmailSyncEngine } from './gmail/syncEngine'
 import { LocalWhisperTranscriber } from './whisper/transcriber'
+import { MAX_UNDO, parseUndoStack } from './undoPersistence'
 import {
   assertAppMode,
   assertAudio,
@@ -66,6 +67,18 @@ function rememberBody(id: string, body: string): void {
 
 // Gmail session undo stack & counters
 let gmailUndoStack: UndoEntry[] = []
+const KV_GMAIL_UNDO = 'gmail_undo_stack'
+
+// The Gmail undo history survives restarts (Gmail keeps trashed mail ~30 days), so an
+// accidental trash can still be reversed after quitting. Demo undo stays in memory.
+function saveGmailUndo(): void {
+  if (gmailUndoStack.length === 0) store.deleteKv(KV_GMAIL_UNDO)
+  else store.setKv(KV_GMAIL_UNDO, JSON.stringify(gmailUndoStack))
+}
+
+function loadGmailUndo(): UndoEntry[] {
+  return parseUndoStack(store.getKv(KV_GMAIL_UNDO))
+}
 let gmailProcessedCount = 0
 
 function initDemoState(): void {
@@ -267,7 +280,8 @@ function applyTriageGmail(req: TriageRequest): AppSnapshot {
     targetLabelName: req.targetLabelName,
     summary
   })
-  if (gmailUndoStack.length > 50) gmailUndoStack.length = 50
+  if (gmailUndoStack.length > MAX_UNDO) gmailUndoStack.length = MAX_UNDO
+  saveGmailUndo()
 
   void syncEngine.flushMutationQueue()
   return buildSnapshot()
@@ -276,6 +290,7 @@ function applyTriageGmail(req: TriageRequest): AppSnapshot {
 function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
   const entry = gmailUndoStack.shift()
   if (!entry) return { snapshot: buildSnapshot() }
+  saveGmailUndo()
 
   // Restore local cache immediately
   for (const id of entry.emailIds) {
@@ -334,6 +349,7 @@ function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
 async function disconnectGmail(): Promise<void> {
   currentMode = 'demo'
   gmailUndoStack = []
+  store.deleteKv(KV_GMAIL_UNDO)
   gmailProcessedCount = 0
   bodyCache.clear()
   store.deleteKv('gmail_history_id')
@@ -489,6 +505,7 @@ function registerIpcHandlers(): void {
         store.deleteKv('gmail_last_synced_at')
         store.deleteKv('gmail_initial_inbox_count')
         gmailUndoStack = []
+        store.deleteKv(KV_GMAIL_UNDO)
         gmailProcessedCount = 0
       }
       currentMode = 'gmail'
@@ -679,6 +696,7 @@ async function onReady(): Promise<void> {
 
   auth = new GmailAuthManager(store)
   await auth.load()
+  gmailUndoStack = auth.isSignedIn() ? loadGmailUndo() : []
   syncEngine = new GmailSyncEngine(store, auth, {
     onStatusChange: (status: SyncStatus) => {
       if (currentMode === 'gmail') {

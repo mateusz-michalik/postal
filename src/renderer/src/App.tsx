@@ -21,6 +21,7 @@ import {
   type HotkeyAssignments,
   type HotkeySlot
 } from '@shared/hotkeys'
+import { decideVoiceTrash, type PendingVoiceTrash } from '@shared/voiceSafety'
 import type {
   AppMode,
   AppSnapshot,
@@ -696,6 +697,7 @@ export function App() {
   )
 
   // Handle offline Whisper voice commands
+  const pendingVoiceTrashRef = useRef<PendingVoiceTrash | null>(null)
   const handleVoiceCommand = useCallback(
     (match: VoiceMatchResult) => {
       if (match.kind === 'create_folder' && match.newFolderName) {
@@ -704,7 +706,23 @@ export function App() {
         const folder = orderedFolders.find((f) => f.id === match.folderId)
         if (folder) void executeMoveToFolder(folder)
       } else if (match.kind === 'trash') {
-        void executeTrash()
+        if (!currentStack) return
+        const decision = decideVoiceTrash(
+          pendingVoiceTrashRef.current,
+          currentStack.id,
+          currentStack.emails.length,
+          Date.now()
+        )
+        pendingVoiceTrashRef.current = decision.pending
+        if (decision.action === 'execute') {
+          void executeTrash()
+        } else {
+          showToast(
+            `Say "trash" again to move ${currentStack.emails.length} emails to Trash`,
+            '#F43F5E',
+            false
+          )
+        }
       } else if (match.kind === 'archive') {
         void executeArchive()
       } else if (match.kind === 'skip') {
@@ -735,7 +753,8 @@ export function App() {
       executeUndo,
       currentStack,
       activeCardIndex,
-      handleEjectEmail
+      handleEjectEmail,
+      showToast
     ]
   )
 
