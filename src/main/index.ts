@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { pathToFileURL } from 'url'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, session, systemPreferences } from 'electron'
 import { createDemoEmails, createDemoFolders, FOLDER_COLOR_PALETTE } from '@shared/demoData'
 import type {
@@ -507,6 +508,67 @@ function resolveAppIconPath(): string | undefined {
   return candidates.find((p) => fs.existsSync(p))
 }
 
+// The dev-server URL is only honored for unpackaged (development) runs, so a packaged
+// build can't be pointed at arbitrary remote content via the environment.
+const DEV_RENDERER_URL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
+const RENDERER_INDEX_PATH = path.join(__dirname, '../renderer/index.html')
+const RENDERER_INDEX_URL = pathToFileURL(RENDERER_INDEX_PATH).href
+
+/** True only for Postal's own renderer page (ignoring hash/query). */
+function isAppUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl) return false
+  try {
+    const url = new URL(rawUrl)
+    if (DEV_RENDERER_URL) {
+      return url.origin === new URL(DEV_RENDERER_URL).origin
+    }
+    url.hash = ''
+    url.search = ''
+    return url.href === RENDERER_INDEX_URL
+  } catch {
+    return false
+  }
+}
+
+function hardenWebContents(): void {
+  app.on('web-contents-created', (_event, contents) => {
+    // Never navigate the app window away from Postal (e.g. a dropped file or link).
+    contents.on('will-navigate', (event, url) => {
+      if (!isAppUrl(url)) event.preventDefault()
+    })
+    contents.on('will-redirect', (event, url) => {
+      if (!isAppUrl(url)) event.preventDefault()
+    })
+    // No popups / new windows, no <webview> tags.
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-attach-webview', (event) => event.preventDefault())
+  })
+}
+
+function hardenPermissions(): void {
+  const isMainRenderer = (wc: Electron.WebContents | null): boolean =>
+    Boolean(
+      wc &&
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        wc.id === mainWindow.webContents.id &&
+        isAppUrl(wc.getURL())
+    )
+
+  // Microphone only (for offline Whisper), only for Postal's own window. No camera,
+  // screen capture, notifications, geolocation, etc.
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const mediaTypes = 'mediaTypes' in details ? (details.mediaTypes ?? []) : []
+    const audioOnly = mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio')
+    callback(permission === 'media' && audioOnly && isMainRenderer(webContents))
+  })
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
+    if (permission !== 'media' || !isMainRenderer(webContents)) return false
+    // Device enumeration may report 'unknown'; never allow video.
+    return details.mediaType !== 'video'
+  })
+}
+
 function createWindow(): void {
   const iconPath = resolveAppIconPath()
   mainWindow = new BrowserWindow({
@@ -523,20 +585,38 @@ function createWindow(): void {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false
     }
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  if (DEV_RENDERER_URL) {
+    void mainWindow.loadURL(DEV_RENDERER_URL)
   } else {
-    void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
+    void mainWindow.loadFile(RENDERER_INDEX_PATH)
   }
 }
 
 app.setName('Postal')
+app.enableSandbox()
 
-app.whenReady().then(async () => {
+// One instance only: two instances would each hold the SQLite cache in memory and
+// overwrite each other's file.
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.focus()
+    }
+  })
+  hardenWebContents()
+  void app.whenReady().then(onReady)
+}
+
+async function onReady(): Promise<void> {
   const iconPath = resolveAppIconPath()
   if (process.platform === 'darwin' && iconPath) {
     const dockIcon = nativeImage.createFromPath(iconPath)
@@ -550,14 +630,7 @@ app.whenReady().then(async () => {
       iconPath
     })
   }
-  // Allow microphone capture inside our local renderer
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    if (permission === 'media') {
-      callback(true)
-      return
-    }
-    callback(false)
-  })
+  hardenPermissions()
 
   store = new LocalStore(app.getPath('userData'))
   await store.init()
@@ -597,7 +670,7 @@ app.whenReady().then(async () => {
       createWindow()
     }
   })
-})
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
