@@ -241,13 +241,24 @@ export function TopBar({
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={onOpenGmailModal}
-              className="rounded-full bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-300"
-            >
-              Connect Gmail
-            </button>
+            {syncStatus.gmailConnected ? (
+              <button
+                type="button"
+                onClick={() => onSwitchMode('gmail')}
+                className="rounded-full bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-300"
+                title="Switch back to your connected Gmail inbox"
+              >
+                Back to Gmail
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenGmailModal}
+                className="rounded-full bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-stone-300"
+              >
+                Connect Gmail
+              </button>
+            )}
           </>
         ) : (
           <>

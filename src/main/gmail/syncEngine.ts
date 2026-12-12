@@ -100,9 +100,9 @@ export class GmailSyncEngine {
         this.emitStatus()
       }
 
-      // 0b. Always refresh user labels (single tiny call)
+      // 0b. Always reconcile user labels (single tiny call — also prunes labels deleted in Gmail)
       const remoteLabels = await this.client.listLabels()
-      this.store.upsertLabels(remoteLabels)
+      this.store.replaceLabels(remoteLabels)
 
       const fullSyncComplete = this.store.getKv(KV_FULL_SYNC_COMPLETE) === '1'
       const savedHistoryId = this.store.getKv(KV_HISTORY_ID)

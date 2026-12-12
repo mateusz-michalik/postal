@@ -65,7 +65,8 @@ function getDemoSyncStatus(): SyncStatus {
     totalInbox: remaining,
     syncedCount: remaining,
     pendingMutations: 0,
-    lastSyncedAt: Date.now()
+    lastSyncedAt: Date.now(),
+    gmailConnected: auth.isSignedIn()
   }
 }
 
@@ -559,7 +560,11 @@ app.whenReady().then(async () => {
 
   auth = new GmailAuthManager(store)
   syncEngine = new GmailSyncEngine(store, auth, {
-    onStatusChange: (status: SyncStatus) => sendToRenderer('postal:syncStatus', status),
+    onStatusChange: (status: SyncStatus) => {
+      if (currentMode === 'gmail') {
+        sendToRenderer('postal:syncStatus', status)
+      }
+    },
     onDataUpdated: () => {
       if (currentMode === 'gmail') {
         sendToRenderer('postal:snapshotUpdated', buildSnapshot())

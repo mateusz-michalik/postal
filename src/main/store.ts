@@ -333,6 +333,34 @@ export class LocalStore {
     this.scheduleFlush()
   }
 
+  /**
+   * Replaces the full cached label set with the latest list from Gmail so deleted
+   * or renamed labels never linger in the sidebar rails.
+   */
+  replaceLabels(labels: FolderLabel[]): void {
+    this.db.run('BEGIN TRANSACTION')
+    try {
+      this.db.run('DELETE FROM labels')
+      if (labels.length > 0) {
+        const stmt = this.db.prepare(`
+          INSERT INTO labels (id, name, color, type, side, message_count)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `)
+        labels.forEach((lbl, idx) => {
+          const color = lbl.color || FOLDER_COLOR_PALETTE[idx % FOLDER_COLOR_PALETTE.length]
+          const side = lbl.side || (idx % 2 === 0 ? 'left' : 'right')
+          stmt.run([lbl.id, lbl.name, color, lbl.type, side, lbl.messageCount ?? 0])
+        })
+        stmt.free()
+      }
+      this.db.run('COMMIT')
+    } catch (err) {
+      this.db.run('ROLLBACK')
+      throw err
+    }
+    this.scheduleFlush()
+  }
+
   getLabels(): FolderLabel[] {
     const out: FolderLabel[] = []
     const stmt = this.db.prepare('SELECT * FROM labels ORDER BY name COLLATE NOCASE ASC')

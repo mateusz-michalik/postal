@@ -101,4 +101,25 @@ describe('LocalStore (SQLite)', () => {
     expect(reloaded.attachments?.[1].sizeBytes).toBe(1_482_100)
     reopened.close()
   })
+
+  it('prunes labels removed in Gmail when replaceLabels is called', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'postal-labels-'))
+    tmpDirs.push(dir)
+
+    const store = new LocalStore(dir)
+    await store.init()
+
+    store.upsertLabels([
+      { id: 'L1', name: 'Finances', color: '#111', type: 'user', side: 'left', messageCount: 10 },
+      { id: 'L2', name: 'OldLabel', color: '#222', type: 'user', side: 'right', messageCount: 3 }
+    ])
+    expect(store.getLabels().map((l) => l.name)).toEqual(['Finances', 'OldLabel'])
+
+    store.replaceLabels([
+      { id: 'L1', name: 'Finances', color: '#111', type: 'user', side: 'left', messageCount: 12 },
+      { id: 'L3', name: 'Work', color: '#333', type: 'user', side: 'right', messageCount: 5 }
+    ])
+    expect(store.getLabels().map((l) => l.name)).toEqual(['Finances', 'Work'])
+    store.close()
+  })
 })

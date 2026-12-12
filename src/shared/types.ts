@@ -146,6 +146,8 @@ export interface SyncStatus {
   errorMessage?: string
   /** True when Google OAuth refresh token has expired or been revoked and interactive re-sign-in is required */
   needsReauth?: boolean
+  /** True when a Gmail account is already signed in (used in Demo mode to show a 1-click Back to Gmail toggle) */
+  gmailConnected?: boolean
 }
 
 export type WhisperState =
