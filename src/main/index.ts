@@ -394,9 +394,13 @@ function registerIpcHandlers(): void {
     return { hasConfig: Boolean(cfg?.clientId && cfg?.clientSecret), clientId: cfg?.clientId }
   })
 
-  ipcMain.handle('postal:saveOAuthConfig', (_event, config: OAuthClientConfig) => {
-    auth.saveOAuthConfig(config)
-    return { ok: true }
+  ipcMain.handle('postal:saveOAuthConfig', async (_event, config: OAuthClientConfig) => {
+    try {
+      await auth.saveOAuthConfig(config)
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   })
 
   ipcMain.handle('postal:importOAuthJson', async () => {
@@ -411,7 +415,7 @@ function registerIpcHandlers(): void {
     try {
       const raw = fs.readFileSync(result.filePaths[0], 'utf-8')
       const config = auth.parseCredentialsJson(raw)
-      auth.saveOAuthConfig(config)
+      await auth.saveOAuthConfig(config)
       return { ok: true, clientId: config.clientId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -559,6 +563,7 @@ app.whenReady().then(async () => {
   await store.init()
 
   auth = new GmailAuthManager(store)
+  await auth.load()
   syncEngine = new GmailSyncEngine(store, auth, {
     onStatusChange: (status: SyncStatus) => {
       if (currentMode === 'gmail') {

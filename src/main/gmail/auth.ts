@@ -21,28 +21,51 @@ interface StoredTokens {
   expiresAt: number
 }
 
-function encryptJson(obj: unknown): string {
-  const raw = JSON.stringify(obj)
-  if (safeStorage.isEncryptionAvailable()) {
-    return 'enc:' + safeStorage.encryptString(raw).toString('base64')
+const ENC_PREFIX = 'enc:'
+
+export class SecureStorageUnavailableError extends Error {
+  constructor() {
+    super(
+      'OS-level secure storage is unavailable, so Postal will not store Gmail credentials. ' +
+        'On Linux, install and unlock a keyring (e.g. gnome-keyring or KWallet).'
+    )
+    this.name = 'SecureStorageUnavailableError'
   }
-  return 'plain:' + raw
 }
 
-function decryptJson<T>(stored: string | null): T | null {
-  if (!stored) return null
+/**
+ * Encrypts a JSON value with the OS credential store (DPAPI / Keychain / libsecret).
+ * Fails closed: throws instead of ever falling back to plaintext.
+ */
+async function encryptJson(obj: unknown): Promise<string> {
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) {
+    throw new SecureStorageUnavailableError()
+  }
+  const buf = await safeStorage.encryptStringAsync(JSON.stringify(obj))
+  return ENC_PREFIX + buf.toString('base64')
+}
+
+/**
+ * Decrypts a value written by encryptJson (or by the legacy synchronous encryptString,
+ * which decryptStringAsync also accepts). Plaintext / unprefixed values from older builds
+ * are rejected, never trusted.
+ */
+async function decryptJson<T>(
+  stored: string | null
+): Promise<{ value: T | null; shouldReEncrypt: boolean; rejected: boolean }> {
+  if (!stored) return { value: null, shouldReEncrypt: false, rejected: false }
+  if (!stored.startsWith(ENC_PREFIX)) {
+    return { value: null, shouldReEncrypt: false, rejected: true }
+  }
   try {
-    if (stored.startsWith('enc:')) {
-      if (!safeStorage.isEncryptionAvailable()) return null
-      const buf = Buffer.from(stored.slice(4), 'base64')
-      return JSON.parse(safeStorage.decryptString(buf)) as T
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) {
+      return { value: null, shouldReEncrypt: false, rejected: false }
     }
-    if (stored.startsWith('plain:')) {
-      return JSON.parse(stored.slice(6)) as T
-    }
-    return JSON.parse(stored) as T
+    const buf = Buffer.from(stored.slice(ENC_PREFIX.length), 'base64')
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(buf)
+    return { value: JSON.parse(result) as T, shouldReEncrypt, rejected: false }
   } catch {
-    return null
+    return { value: null, shouldReEncrypt: false, rejected: false }
   }
 }
 
@@ -64,19 +87,52 @@ export function isAuthExpiredError(err: unknown): boolean {
 
 export class GmailAuthManager {
   private refreshInFlight: Promise<string> | null = null
+  // Decrypted secrets live only in main-process memory; the store holds ciphertext.
+  private config: OAuthClientConfig | null = null
+  private tokens: StoredTokens | null = null
 
   constructor(private store: LocalStore) {}
 
-  getOAuthConfig(): OAuthClientConfig | null {
-    return decryptJson<OAuthClientConfig>(this.store.getKv(KV_OAUTH_CONFIG))
+  /**
+   * Decrypts stored credentials into memory. Must be awaited after app 'ready' and
+   * before any other method is used.
+   */
+  async load(): Promise<void> {
+    this.config = await this.loadEncrypted<OAuthClientConfig>(KV_OAUTH_CONFIG)
+    this.tokens = await this.loadEncrypted<StoredTokens>(KV_TOKENS)
+    this.store.flushSync()
   }
 
-  saveOAuthConfig(config: OAuthClientConfig): void {
+  private async loadEncrypted<T>(key: string): Promise<T | null> {
+    const { value, shouldReEncrypt, rejected } = await decryptJson<T>(this.store.getKv(key))
+    if (rejected) {
+      // Legacy plaintext credentials: purge rather than trust them.
+      this.store.deleteKv(key)
+      return null
+    }
+    if (value && shouldReEncrypt) {
+      this.store.setKv(key, await encryptJson(value))
+    }
+    return value
+  }
+
+  getOAuthConfig(): OAuthClientConfig | null {
+    return this.config
+  }
+
+  async saveOAuthConfig(config: OAuthClientConfig): Promise<void> {
     const cleaned: OAuthClientConfig = {
       clientId: config.clientId.trim(),
       clientSecret: config.clientSecret.trim()
     }
-    this.store.setKv(KV_OAUTH_CONFIG, encryptJson(cleaned))
+    this.store.setKv(KV_OAUTH_CONFIG, await encryptJson(cleaned))
+    this.store.flushSync()
+    this.config = cleaned
+  }
+
+  private async saveTokens(tokens: StoredTokens): Promise<void> {
+    this.store.setKv(KV_TOKENS, await encryptJson(tokens))
+    this.tokens = tokens
   }
 
   getAccountEmail(): string | undefined {
@@ -84,11 +140,11 @@ export class GmailAuthManager {
   }
 
   isSignedIn(): boolean {
-    const tokens = decryptJson<StoredTokens>(this.store.getKv(KV_TOKENS))
-    return Boolean(tokens?.refreshToken)
+    return Boolean(this.tokens?.refreshToken)
   }
 
   disconnect(): void {
+    this.tokens = null
     this.store.deleteKv(KV_TOKENS)
     this.store.deleteKv(KV_ACCOUNT_EMAIL)
   }
@@ -162,7 +218,7 @@ export class GmailAuthManager {
       refreshToken: tokenJson.refresh_token,
       expiresAt: Date.now() + (tokenJson.expires_in - 60) * 1000
     }
-    this.store.setKv(KV_TOKENS, encryptJson(stored))
+    await this.saveTokens(stored)
 
     // Fetch email address from Gmail profile
     const profileRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
@@ -185,7 +241,7 @@ export class GmailAuthManager {
    */
   async getValidAccessToken(forceRefresh = false): Promise<string> {
     const config = this.getOAuthConfig()
-    const tokens = decryptJson<StoredTokens>(this.store.getKv(KV_TOKENS))
+    const tokens = this.tokens
     if (!config || !tokens?.refreshToken) {
       throw new Error('Not signed in to Gmail')
     }
@@ -225,7 +281,11 @@ export class GmailAuthManager {
         refreshToken: refreshed.refresh_token || tokens.refreshToken,
         expiresAt: Date.now() + (refreshed.expires_in - 60) * 1000
       }
-      this.store.setKv(KV_TOKENS, encryptJson(updated))
+      if (this.tokens?.refreshToken !== tokens.refreshToken) {
+        // Disconnected (or re-signed-in) while the refresh was in flight: don't resurrect tokens.
+        throw new Error('Not signed in to Gmail')
+      }
+      await this.saveTokens(updated)
       this.store.flushSync()
       return updated.accessToken
     })()
