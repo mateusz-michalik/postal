@@ -1,12 +1,13 @@
 # Dependencies
 node_modules/
-promo-video/node_modules/
 
 # Build outputs
 out/
 dist/
 release/
-promo-video/out/
+
+# Local promo video studio (kept locally for rendering; docs/postal-demo.gif is committed for README)
+promo-video/
 
 # Local data & credentials (never commit user OAuth tokens or mail cache)
 *.sqlite
