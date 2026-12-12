@@ -1,8 +1,12 @@
 ﻿import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { pathToFileURL } from 'url'
 import { app, BrowserWindow, dialog, nativeImage, session, systemPreferences } from 'electron'
+import {
+  APP_INDEX_URL,
+  registerAppProtocol,
+  registerAppSchemePrivileges
+} from './appProtocol'
 import { createDemoEmails, createDemoFolders, FOLDER_COLOR_PALETTE } from '@shared/demoData'
 import type {
   AppMode,
@@ -547,8 +551,9 @@ function resolveAppIconPath(): string | undefined {
 // The dev-server URL is only honored for unpackaged (development) runs, so a packaged
 // build can't be pointed at arbitrary remote content via the environment.
 const DEV_RENDERER_URL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
-const RENDERER_INDEX_PATH = path.join(__dirname, '../renderer/index.html')
-const RENDERER_INDEX_URL = pathToFileURL(RENDERER_INDEX_PATH).href
+const RENDERER_DIR = path.join(__dirname, '../renderer')
+
+registerAppSchemePrivileges()
 
 /** True only for Postal's own renderer page (ignoring hash/query). */
 function isAppUrl(rawUrl: string | undefined | null): boolean {
@@ -560,7 +565,7 @@ function isAppUrl(rawUrl: string | undefined | null): boolean {
     }
     url.hash = ''
     url.search = ''
-    return url.href === RENDERER_INDEX_URL
+    return url.href === APP_INDEX_URL
   } catch {
     return false
   }
@@ -630,7 +635,7 @@ function createWindow(): void {
   if (DEV_RENDERER_URL) {
     void mainWindow.loadURL(DEV_RENDERER_URL)
   } else {
-    void mainWindow.loadFile(RENDERER_INDEX_PATH)
+    void mainWindow.loadURL(APP_INDEX_URL)
   }
 }
 
@@ -667,6 +672,7 @@ async function onReady(): Promise<void> {
     })
   }
   hardenPermissions()
+  registerAppProtocol(RENDERER_DIR)
 
   store = new LocalStore(app.getPath('userData'))
   await store.init()
