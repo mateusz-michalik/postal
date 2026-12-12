@@ -24,8 +24,6 @@ export function createDemoFolders(): { railFolders: FolderLabel[]; allLabels: Fo
 
   // Extra existing sub-tags that stay preserved when moving into a top-level folder
   const extraLabels: FolderLabel[] = [
-    { id: 'lbl_isaiah', name: 'isaiah', color: '#6366F1', type: 'user', messageCount: 0 },
-    { id: 'lbl_zoe', name: 'zoe', color: '#EC4899', type: 'user', messageCount: 0 },
     { id: 'lbl_tax', name: 'tax-2025', color: '#14B8A6', type: 'user', messageCount: 0 }
   ]
 
@@ -195,15 +193,15 @@ export function createDemoEmails(): EmailMessage[] {
     })
   })
 
-  // 5. Kids school & activities (already labelled with 'isaiah' and 'zoe'!)
+  // 5. Kids school & activities (tagged with 'Kids')
   for (let i = 0; i < 11; i++) {
     add({
       fromName: 'Northside Primary School',
       fromEmail: 'office@northsideps.edu.au',
       subject: `Weekly Parent Bulletin - Term ${(i % 4) + 1} Week ${(i % 9) + 1}`,
-      snippet: `Dear Families, here is this week's newsletter including excursion permission slips, assembly dates, and library reminders for Isaiah & Zoe.`,
+      snippet: `Dear Families, here is this week's newsletter including excursion permission slips, assembly dates, and library reminders.`,
       daysAgo: 3 + i * 7,
-      extraLabels: i % 2 === 0 ? ['lbl_isaiah', 'lbl_zoe'] : ['lbl_isaiah'],
+      extraLabels: ['lbl_kids'],
       isUnread: i < 2
     })
   }
@@ -212,10 +210,10 @@ export function createDemoEmails(): EmailMessage[] {
     add({
       fromName: 'Splash Swim Academy',
       fromEmail: 'hello@splashswim.com.au',
-      subject: `Reminder: Zoe's Saturday Swimming Lesson #${400 + i}`,
-      snippet: `Friendly reminder that Zoe's Level 4 squad class is tomorrow at 9:30 AM in Lane 3. Please bring goggles and swim cap.`,
+      subject: `Reminder: Maya's Saturday Swimming Lesson #${400 + i}`,
+      snippet: `Friendly reminder that Maya's Level 4 squad class is tomorrow at 9:30 AM in Lane 3. Please bring goggles and swim cap.`,
       daysAgo: 6 + i * 14,
-      extraLabels: ['lbl_zoe']
+      extraLabels: ['lbl_kids']
     })
   }
 
@@ -224,9 +222,9 @@ export function createDemoEmails(): EmailMessage[] {
       fromName: 'Metro Junior Soccer',
       fromEmail: 'fixtures@metrojuniorsoccer.org',
       subject: `Saturday Match Fixture & Pitch Map - Round ${12 - i}`,
-      snippet: `U10 Tigers (Isaiah) kick off at 10:15 AM at Parkside Reserve Pitch 2. Orange duty roster attached.`,
+      snippet: `U10 Tigers (Sam) kick off at 10:15 AM at Parkside Reserve Pitch 2. Orange duty roster attached.`,
       daysAgo: 8 + i * 14,
-      extraLabels: ['lbl_isaiah']
+      extraLabels: ['lbl_kids']
     })
   }
 

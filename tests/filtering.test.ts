@@ -45,27 +45,27 @@ describe('visual email filter & custom stack builder', () => {
   it('supports Has label, Without label, and Unlabelled-only filters', () => {
     const emails = createDemoEmails()
 
-    const zoeOnly = filterInboxEmails(emails, {
+    const kidsOnly = filterInboxEmails(emails, {
       ...DEFAULT_EMAIL_FILTER,
-      labelId: 'lbl_zoe',
+      labelId: 'lbl_kids',
       labelMode: 'include'
     })
-    expect(zoeOnly.length).toBeGreaterThan(0)
-    expect(zoeOnly.every((e) => e.labelIds.includes('lbl_zoe'))).toBe(true)
+    expect(kidsOnly.length).toBeGreaterThan(0)
+    expect(kidsOnly.every((e) => e.labelIds.includes('lbl_kids'))).toBe(true)
 
-    const withoutZoe = filterInboxEmails(emails, {
+    const withoutKids = filterInboxEmails(emails, {
       ...DEFAULT_EMAIL_FILTER,
-      labelId: 'lbl_zoe',
+      labelId: 'lbl_kids',
       labelMode: 'exclude'
     })
-    expect(withoutZoe.length).toBe(emails.length - zoeOnly.length)
+    expect(withoutKids.length).toBe(emails.length - kidsOnly.length)
 
     const unlabelled = filterInboxEmails(emails, {
       ...DEFAULT_EMAIL_FILTER,
       labelId: UNLABELLED_FILTER_ID,
       labelMode: 'include'
     })
-    expect(unlabelled.every((e) => !e.labelIds.includes('lbl_zoe') && !e.labelIds.includes('lbl_isaiah'))).toBe(true)
+    expect(unlabelled.every((e) => !e.labelIds.includes('lbl_kids') && !e.labelIds.includes('lbl_tax'))).toBe(true)
   })
 
   it('supports attachments (with / without), unread-only, and age presets', () => {
