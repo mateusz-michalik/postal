@@ -1,7 +1,15 @@
 ﻿import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { app, BrowserWindow, dialog, nativeImage, session, systemPreferences } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  nativeImage,
+  safeStorage,
+  session,
+  systemPreferences
+} from 'electron'
 import {
   APP_INDEX_URL,
   registerAppProtocol,
@@ -23,6 +31,7 @@ import { GmailAuthManager } from './gmail/auth'
 import { GmailSyncEngine } from './gmail/syncEngine'
 import { LocalWhisperTranscriber } from './whisper/transcriber'
 import { MAX_UNDO, parseUndoStack } from './undoPersistence'
+import { CacheDecryptError, createAesGcmCodec, loadOrCreateCacheKey } from './cacheCrypto'
 import {
   assertAppMode,
   assertAudio,
@@ -344,6 +353,42 @@ function undoGmail(): { snapshot: AppSnapshot; undone?: UndoEntry } {
   gmailProcessedCount = Math.max(0, gmailProcessedCount - entry.emailIds.length)
   void syncEngine.flushMutationQueue()
   return { snapshot: buildSnapshot(), undone: entry }
+}
+
+/**
+ * Opens the local cache encrypted at rest. If an existing cache or its key can't be
+ * decrypted (e.g. the OS user profile or credential store changed), the unreadable files
+ * are moved aside and a fresh cache is started; the user simply re-syncs / re-signs in.
+ */
+async function openEncryptedStore(userDataDir: string): Promise<LocalStore> {
+  const keyPath = path.join(userDataDir, 'postal-cache.key')
+  const quarantine = (file: string): void => {
+    if (fs.existsSync(file)) fs.renameSync(file, `${file}.unreadable-${Date.now()}`)
+  }
+
+  let key: Buffer | null
+  try {
+    key = await loadOrCreateCacheKey(keyPath, safeStorage)
+  } catch (err) {
+    if (!(err instanceof CacheDecryptError)) throw err
+    console.warn('Postal cache key unreadable; starting a fresh cache:', err.message)
+    quarantine(keyPath)
+    quarantine(path.join(userDataDir, 'postal-cache.sqlite'))
+    key = await loadOrCreateCacheKey(keyPath, safeStorage)
+  }
+
+  const codec = key ? createAesGcmCodec(key) : null
+  let s = new LocalStore(userDataDir, codec)
+  try {
+    await s.init()
+  } catch (err) {
+    if (!(err instanceof CacheDecryptError)) throw err
+    console.warn('Postal cache unreadable; starting a fresh cache:', err.message)
+    quarantine(s.path)
+    s = new LocalStore(userDataDir, codec)
+    await s.init()
+  }
+  return s
 }
 
 async function disconnectGmail(): Promise<void> {
@@ -691,8 +736,7 @@ async function onReady(): Promise<void> {
   hardenPermissions()
   registerAppProtocol(RENDERER_DIR)
 
-  store = new LocalStore(app.getPath('userData'))
-  await store.init()
+  store = await openEncryptedStore(app.getPath('userData'))
 
   auth = new GmailAuthManager(store)
   await auth.load()

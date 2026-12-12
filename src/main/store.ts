@@ -4,6 +4,7 @@ import initSqlJs, { type Database } from 'sql.js'
 import { computeClusterKey } from '@shared/clustering'
 import { FOLDER_COLOR_PALETTE } from '@shared/demoData'
 import type { EmailAttachment, EmailMessage, FolderLabel } from '@shared/types'
+import { CacheDecryptError, isEncryptedCache, isPlainSqlite, type CacheCodec } from './cacheCrypto'
 
 export interface PendingMutation {
   id: number
@@ -22,8 +23,19 @@ export class LocalStore {
   private flushTimer: NodeJS.Timeout | null = null
   private dirty = false
 
-  constructor(userDataDir: string) {
+  /**
+   * @param codec When given, the cache file is encrypted at rest (see cacheCrypto.ts).
+   *   An existing plaintext cache is migrated on the first flush.
+   */
+  constructor(
+    userDataDir: string,
+    private codec: CacheCodec | null = null
+  ) {
     this.dbPath = path.join(userDataDir, 'postal-cache.sqlite')
+  }
+
+  get path(): string {
+    return this.dbPath
   }
 
   async init(): Promise<void> {
@@ -36,7 +48,16 @@ export class LocalStore {
 
     if (fs.existsSync(this.dbPath)) {
       const fileBuffer = fs.readFileSync(this.dbPath)
-      this.db = new SQL.Database(fileBuffer)
+      if (isEncryptedCache(fileBuffer)) {
+        if (!this.codec) throw new CacheDecryptError('Cache is encrypted but no key is available')
+        this.db = new SQL.Database(this.codec.decrypt(fileBuffer))
+      } else if (isPlainSqlite(fileBuffer) || fileBuffer.length === 0) {
+        // Plaintext cache from an older build (or no encryption available): migrated to
+        // ciphertext by the flush at the end of init when a codec is present.
+        this.db = fileBuffer.length ? new SQL.Database(fileBuffer) : new SQL.Database()
+      } else {
+        throw new CacheDecryptError('Cache file is not a recognized format')
+      }
     } else {
       this.db = new SQL.Database()
     }
@@ -134,9 +155,10 @@ export class LocalStore {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true })
     }
-    const data = this.db.export()
+    const raw = this.db.export()
+    const data = this.codec ? this.codec.encrypt(raw) : Buffer.from(raw)
     const tmpPath = `${this.dbPath}.tmp`
-    fs.writeFileSync(tmpPath, Buffer.from(data))
+    fs.writeFileSync(tmpPath, data, { mode: 0o600 })
     fs.renameSync(tmpPath, this.dbPath)
     this.dirty = false
   }
