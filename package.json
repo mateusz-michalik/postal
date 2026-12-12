@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "Local-first, voice-powered Gmail triage desktop app with smart email stacking, offline Whisper recognition, and tactile drag-and-drop sorting.",
   "main": "./out/main/index.js",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "author": "Postal Contributors",
   "license": "MIT",
   "homepage": "https://github.com/mateusz-michalik/postal#readme",
@@ -24,6 +27,7 @@
     "productivity"
   ],
   "scripts": {
+    "setup:electron": "install-electron",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
@@ -42,19 +46,26 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.9",
-    "@types/node": "^22.13.4",
+    "@types/node": "^24.19.5",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@types/sql.js": "^1.4.9",
     "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^34.2.0",
-    "electron-builder": "^25.1.8",
-    "electron-vite": "^3.0.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^5.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwindcss": "^4.0.9",
     "typescript": "^5.7.3",
     "vite": "^6.1.1",
     "vitest": "^3.0.7"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true,
+    "onnxruntime-node@1.21.0": true,
+    "sharp@0.34.5": true,
+    "protobufjs": false,
+    "electron-winstaller": false
   }
 }
