@@ -30,7 +30,7 @@ import { LocalStore } from './store'
 import { GmailAuthManager } from './gmail/auth'
 import { GmailSyncEngine } from './gmail/syncEngine'
 import { LocalWhisperTranscriber } from './whisper/transcriber'
-import { MAX_UNDO, parseUndoStack } from './undoPersistence'
+import { MAX_UNDO, parseUndoStack, trimUndoForPersistence } from './undoPersistence'
 import { CacheDecryptError, createAesGcmCodec, loadOrCreateCacheKey } from './cacheCrypto'
 import {
   assertAppMode,
@@ -82,7 +82,7 @@ const KV_GMAIL_UNDO = 'gmail_undo_stack'
 // accidental trash can still be reversed after quitting. Demo undo stays in memory.
 function saveGmailUndo(): void {
   if (gmailUndoStack.length === 0) store.deleteKv(KV_GMAIL_UNDO)
-  else store.setKv(KV_GMAIL_UNDO, JSON.stringify(gmailUndoStack))
+  else store.setKv(KV_GMAIL_UNDO, JSON.stringify(trimUndoForPersistence(gmailUndoStack)))
 }
 
 function loadGmailUndo(): UndoEntry[] {

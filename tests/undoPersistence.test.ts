@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_UNDO, parseUndoStack } from '../src/main/undoPersistence'
+import { MAX_UNDO, parseUndoStack, trimUndoForPersistence } from '../src/main/undoPersistence'
+import type { UndoEntry } from '@shared/types'
 
-const good = {
+const good: UndoEntry = {
   id: 'u1',
   createdAt: 1,
   action: 'trash',
@@ -33,5 +34,15 @@ describe('parseUndoStack', () => {
     expect(parseUndoStack(JSON.stringify([...bad, good]))).toEqual([good])
     const many = Array.from({ length: MAX_UNDO + 10 }, (_, i) => ({ ...good, id: `u${i}` }))
     expect(parseUndoStack(JSON.stringify(many))).toHaveLength(MAX_UNDO)
+  })
+})
+
+describe('trimUndoForPersistence', () => {
+  it('keeps the newest entries within the persisted id budget', () => {
+    const entry = (id: string, n: number) => ({ ...good, id, emailIds: Array.from({ length: n }, (_, i) => `${id}-${i}`) })
+    const stack = [entry('newest', 40_000), entry('mid', 50_000), entry('old', 20_000)]
+    expect(trimUndoForPersistence(stack).map((e) => e.id)).toEqual(['newest', 'mid'])
+    expect(trimUndoForPersistence(stack, 10).map((e) => e.id)).toEqual([])
+    expect(trimUndoForPersistence([good])).toEqual([good])
   })
 })

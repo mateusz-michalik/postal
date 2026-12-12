@@ -71,7 +71,7 @@ describe('payload validators', () => {
     ).toThrow(/Unknown target label/)
     expect(() => assertTriageRequest({ action: 'trash', emailIds: 'abc' }, 'gmail', labels)).toThrow()
     expect(() =>
-      assertTriageRequest({ action: 'trash', emailIds: Array(5001).fill('abc') }, 'gmail', labels)
+      assertTriageRequest({ action: 'trash', emailIds: Array(50_001).fill('abc') }, 'gmail', labels)
     ).toThrow()
   })
 

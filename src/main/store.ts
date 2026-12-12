@@ -6,6 +6,9 @@ import { FOLDER_COLOR_PALETTE } from '@shared/demoData'
 import type { EmailAttachment, EmailMessage, FolderLabel } from '@shared/types'
 import { CacheDecryptError, isEncryptedCache, isPlainSqlite, type CacheCodec } from './cacheCrypto'
 
+/** Max ids per `IN (...)` list; well under SQLite's 32,766 bound-variable limit. */
+const SQL_IN_CHUNK = 10_000
+
 export interface PendingMutation {
   id: number
   action: 'move' | 'trash' | 'untrash' | 'archive' | 'restore_labels'
@@ -282,18 +285,22 @@ export class LocalStore {
   }
 
   getEmailsByIds(ids: string[]): EmailMessage[] {
-    if (ids.length === 0) return []
-    const placeholders = ids.map(() => '?').join(',')
-    const stmt = this.db.prepare(`SELECT * FROM emails WHERE id IN (${placeholders})`)
-    stmt.bind(ids)
     const out: EmailMessage[] = []
-    try {
-      while (stmt.step()) {
-        const row = stmt.getAsObject()
-        out.push(this.rowToEmail(row))
+    // SQLite allows at most 32,766 bound variables per statement; large custom-stack
+    // sweeps can exceed that, so query in chunks.
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const chunk = ids.slice(i, i + SQL_IN_CHUNK)
+      const placeholders = chunk.map(() => '?').join(',')
+      const stmt = this.db.prepare(`SELECT * FROM emails WHERE id IN (${placeholders})`)
+      stmt.bind(chunk)
+      try {
+        while (stmt.step()) {
+          const row = stmt.getAsObject()
+          out.push(this.rowToEmail(row))
+        }
+      } finally {
+        stmt.free()
       }
-    } finally {
-      stmt.free()
     }
     return out
   }
@@ -328,8 +335,11 @@ export class LocalStore {
 
   deleteEmailsByIds(ids: string[]): void {
     if (ids.length === 0) return
-    const placeholders = ids.map(() => '?').join(',')
-    this.db.run(`DELETE FROM emails WHERE id IN (${placeholders})`, ids)
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const chunk = ids.slice(i, i + SQL_IN_CHUNK)
+      const placeholders = chunk.map(() => '?').join(',')
+      this.db.run(`DELETE FROM emails WHERE id IN (${placeholders})`, chunk)
+    }
     this.scheduleFlush()
   }
 

@@ -49,7 +49,9 @@ export function handle<Args extends unknown[], R>(
 
 // ---- Payload validators ----------------------------------------------------------
 
-const MAX_IDS_PER_REQUEST = 5000
+// Large enough for a Filter Bar "1 Stack" sweep of a 30k+ inbox; GmailClient.batchModify
+// chunks requests into batches of 1,000 and the store chunks its SQL IN() lists.
+const MAX_IDS_PER_REQUEST = 50_000
 const MAX_ID_LENGTH = 128
 const MAX_LABEL_NAME_LENGTH = 225 // Gmail's label name limit
 const MAX_AUDIO_SAMPLES = 16_000 * 60 // 60s of 16 kHz mono

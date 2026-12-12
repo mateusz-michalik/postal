@@ -1,6 +1,24 @@
 import type { UndoEntry } from '@shared/types'
 
 export const MAX_UNDO = 50
+/** Cap on email ids across all persisted undo entries (keeps the cache file small). */
+export const MAX_PERSISTED_UNDO_IDS = 100_000
+
+/**
+ * Newest-first prefix of the undo stack whose entries hold at most `maxIds` email ids in
+ * total. Huge custom-stack sweeps (up to 50k ids each) would otherwise bloat the
+ * encrypted cache that is re-written on every flush. The in-memory stack is unchanged.
+ */
+export function trimUndoForPersistence(stack: UndoEntry[], maxIds = MAX_PERSISTED_UNDO_IDS): UndoEntry[] {
+  const out: UndoEntry[] = []
+  let total = 0
+  for (const entry of stack) {
+    total += entry.emailIds.length
+    if (total > maxIds) break
+    out.push(entry)
+  }
+  return out
+}
 
 /** Parses a persisted undo stack, dropping anything malformed. Never throws. */
 export function parseUndoStack(raw: string | null | undefined): UndoEntry[] {
